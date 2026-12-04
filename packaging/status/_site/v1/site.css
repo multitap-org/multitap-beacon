@@ -75,7 +75,7 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font: 400 16px/1.6 var(--font-text);
+  font: 400 14px/1.6 var(--font-text);
 }
 
 a { color: var(--link); }
@@ -128,6 +128,10 @@ body[data-site="status"] .sites-nav a[data-site="status"] {
 /* An entry that is only an icon (GitHub): the svg carries its own size. */
 .sites-nav a.sites-nav-icon { display: flex; align-items: center; padding: 8px 11px; }
 .sites-nav-icon svg { display: block; flex: none; }
+/* GitHub and Discord sit after the entries, apart from them. */
+.sites-icons { display: flex; gap: 2px; }
+.sites-icons a { color: var(--text); text-decoration: none; }
+.sites-icons a:hover { color: var(--text); box-shadow: inset 0 -3px 0 var(--accent); }
 
 /* ---- The footer: identical everywhere (sites-footer.html). ---- */
 .sites-foot { border-top: 2px solid var(--shadow); color: var(--muted); font-size: 14px; padding: 28px 0 32px; }
@@ -138,7 +142,7 @@ body[data-site="status"] .sites-nav a[data-site="status"] {
 /* ---- Pieces the pages share ---- */
 .btn {
   display: inline-block; min-height: 48px; padding: 12px 22px;
-  font: 700 15px/1.4 var(--font-text); text-decoration: none; color: var(--text);
+  font: 700 14px/1.4 var(--font-text); text-decoration: none; color: var(--text);
   background: var(--band); border: 2px solid var(--edge); box-shadow: 4px 4px 0 var(--shadow);
   cursor: pointer;
 }
@@ -151,7 +155,7 @@ body[data-site="status"] .sites-nav a[data-site="status"] {
   margin: 0 0 8px; font: 700 14px/1.3 var(--font-text); letter-spacing: 0.08em;
   text-transform: uppercase; color: var(--heading-accent);
 }
-.card p { margin: 0; color: var(--muted); font-size: 15px; }
+.card p { margin: 0; color: var(--muted); font-size: 14px; }
 
 pre {
   background: var(--code-bg); color: #E0E6F0; padding: 18px 20px; overflow-x: auto;
@@ -160,7 +164,7 @@ pre {
 
 /* A file listing (cores., releases.): <div class="panel table-wrap"><table class="listing">. */
 .table-wrap { overflow-x: auto; }
-table.listing { width: 100%; border-collapse: collapse; font-size: 15px; }
+table.listing { width: 100%; border-collapse: collapse; font-size: 14px; }
 table.listing th, table.listing td { padding: 8px 14px; text-align: left; white-space: nowrap; }
 table.listing th {
   font-size: 12px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase;
@@ -186,8 +190,10 @@ table.listing tr.group td {
   h1 { font-size: 30px; }
   h2 { font-size: 28px; }
   .sites-bar-row { gap: 0; padding-top: 10px; }
-  /* The entries scroll sideways under the brand on a phone. */
-  .sites-nav { margin: 0 -16px; padding: 0 5px 2px; width: calc(100% + 32px); overflow-x: auto; scrollbar-width: none; }
+  /* On a phone: brand and icons on the first row, the entries under them. */
+  .sites-icons { margin-left: auto; }
+  .sites-nav { order: 3; width: 100%; margin: 0 -8px; padding: 0 0 2px; overflow-x: auto; scrollbar-width: none; }
+  .sites-nav a { padding: 10px 8px; }
   table.listing th, table.listing td { padding: 8px 10px; }
   table.listing .date { display: none; }
 }
