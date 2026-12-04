@@ -60,9 +60,13 @@ Field rules: REGISTER's and PRESENCE's ids `[0, count)` are non-zero and the ids
 REGISTERED's accepted is 0-8; every address has a non-zero port and zero padding.
 
 - **Meeting id** (computed by the peers, opaque to the server): first 16 bytes of
-  BLAKE2b("multitap beacon v1" || X25519(own static, other's static)). Both sides of a
-  pairing compute the same id; the server can't link it to keys or devices. (An all-zero
-  result is astronomically unlikely; if it happens, that pairing just can't use beacon.)
+  BLAKE2b("multitap beacon v2" || X25519(own static, other's static) || host's static public
+  key). Both sides of a pairing compute the same id for each direction; the server can't link
+  it to keys or devices. (An all-zero result is astronomically unlikely; if it happens, that
+  pairing just can't use beacon.) The host's key is in it since 2026-12-04 (v2): two piccolos
+  paired with each other are each the other's host, and with one id for both (v1) both
+  registered it, so a MEET could find the asker's own entry (the same family is preferred)
+  and introduce a device to itself.
 - **PRESENCE** (2026-11-22): a client asks which of up to 8 meeting ids are registered now (either
   family), to show its paired hosts ONLINE / OFFLINE without starting a meeting. Nothing is
   stored and nobody is told; PRESENT is smaller than PRESENCE. Primary socket only, under the same
