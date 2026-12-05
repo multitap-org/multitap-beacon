@@ -128,10 +128,13 @@ body[data-site="status"] .sites-nav a[data-site="status"] {
 /* An entry that is only an icon (GitHub): the svg carries its own size. */
 .sites-nav a.sites-nav-icon { display: flex; align-items: center; padding: 8px 11px; }
 .sites-nav-icon svg { display: block; flex: none; }
-/* GitHub and Discord sit after the entries, apart from them. */
-.sites-icons { display: flex; gap: 2px; }
+/* GitHub and Discord sit at the right end of the first bar. */
+.sites-icons { display: flex; gap: 14px; margin-left: auto; }
 .sites-icons a { color: var(--text); text-decoration: none; }
 .sites-icons a:hover { color: var(--text); box-shadow: inset 0 -3px 0 var(--accent); }
+/* The entries get a second bar of their own under the first. */
+.sites-subbar { background: var(--bg); border-bottom: 2px solid var(--shadow); }
+.sites-subbar .sites-nav { margin-left: -11px; overflow-x: auto; scrollbar-width: none; }
 
 /* ---- The footer: identical everywhere (sites-footer.html). ---- */
 .sites-foot { border-top: 2px solid var(--shadow); color: var(--muted); font-size: 14px; padding: 28px 0 32px; }
@@ -189,11 +192,11 @@ table.listing tr.group td {
 @media (max-width: 600px) {
   h1 { font-size: 30px; }
   h2 { font-size: 28px; }
-  .sites-bar-row { gap: 0; padding-top: 10px; }
-  /* On a phone: brand and icons on the first row, the entries under them. */
-  .sites-icons { margin-left: auto; }
-  .sites-nav { order: 3; width: 100%; margin: 0 -8px; padding: 0 0 2px; overflow-x: auto; scrollbar-width: none; }
-  .sites-nav a { padding: 10px 8px; }
+  .sites-bar-row:has(> .sites-nav) { gap: 0; padding-top: 10px; }
+  /* The old one-bar markup: the entries scroll sideways under the brand. */
+  .sites-bar-row .sites-nav { margin: 0 -16px; padding: 0 5px 2px; width: calc(100% + 32px); overflow-x: auto; scrollbar-width: none; }
+  .sites-subbar .sites-nav { margin-left: -8px; }
+  .sites-subbar .sites-nav a { padding: 10px 8px; }
   table.listing th, table.listing td { padding: 8px 10px; }
   table.listing .date { display: none; }
 }
