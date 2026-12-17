@@ -249,7 +249,8 @@ Besides WebSocket, the same listener answers a few plain HTTP/1.1 requests (no U
 - The page is the same for everyone; its title and image are the card's (escaped), or a plain
   "A piccolo session" with the piccolo icon. Its script reads the token from the `#` and offers
   piccoletto: on Android an `intent://join/<room>?t=<token>` with piccoletto in the browser as
-  the fallback, elsewhere piccoletto in the browser
+  the fallback; on a computer a plain `piccoletto://join/<room>?t=<token>` (the installed app's
+  handler) beside piccoletto in the browser, the browser first; on iOS the browser only
   (`https://get-piccolo.app/play/piccoletto/#join=<room>.<token>`; `&b=<host>` is added for a
   beacon other than beacon.get-piccolo.app). The page sends nothing.
 - Cards live in memory only (64 by default, `--max-cards`), and are deleted 60 s after their

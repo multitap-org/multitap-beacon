@@ -32,6 +32,7 @@
   .shot { display: block; width: 100%; height: auto; image-rendering: pixelated; background: #000; }
   canvas.shot { aspect-ratio: 4 / 3; }
   .actions { display: flex; flex-wrap: wrap; gap: 14px; }
+  .actions .btn:not(.primary) { order: 1; }   /* the first choice first, whichever it is */
   .join { padding: 20px 22px; display: grid; gap: 16px; }
   .join p { margin: 0; color: var(--muted); }
   .bad { padding: 20px 22px; }
@@ -60,9 +61,11 @@
   <img class="shot" id="shot" src="{{IMAGE}}" alt="" onerror="noise()">
   <section class="panel join" id="ok" hidden>
     <div class="actions">
-      <a class="btn primary" id="android" href="#" hidden>Open in piccoletto</a>
+      <a class="btn primary" id="app" href="#" hidden>Open in piccoletto</a>
       <a class="btn" id="web" href="#">Play in the browser</a>
     </div>
+    <p id="desktop" hidden>Open in piccoletto works once piccoletto has been started on this computer
+      (it registers its piccoletto:// links then); without it, play in the browser.</p>
     <p>piccoletto is piccolo's companion app: you watch the game, and play when the host gave you a seat
       and a controller port is free. Nothing to sign up for, and nothing is kept once the session ends.</p>
     <p>If it says it couldn't connect, your network and the host's can't reach each other directly
@@ -118,17 +121,33 @@ function show() {
   const beacon = link.beacon === "" ? "" : "&b=" + encodeURIComponent(link.beacon);
   const web = PICCOLETTO_WEB + "#join=" + link.room + "." + link.token + beacon;
   document.getElementById("web").href = web;
+  const app = document.getElementById("app");
+  const desktop = document.getElementById("desktop");
   if (/Android/i.test(navigator.userAgent)) {
     // The app if it's installed, else Chrome opens the fallback: piccoletto
     // in the browser.
     const intent = "intent://join/" + link.room + "?t=" + link.token + beacon +
       "#Intent;scheme=piccoletto;package=site.multitap.piccoletto;S.browser_fallback_url=" +
       encodeURIComponent(web) + ";end";
-    const android = document.getElementById("android");
-    android.href = intent;
-    android.hidden = false;
+    app.href = intent;
+    app.classList.add("primary");
+    app.hidden = false;
+    desktop.hidden = true;
     document.getElementById("web").classList.remove("primary");
+  } else if (/iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+    // No piccoletto for iOS: the browser only.
+    app.hidden = true;
+    desktop.hidden = true;
+    document.getElementById("web").classList.add("primary");
   } else {
+    // A computer: the same link as Android's intent, as a plain
+    // piccoletto:// link (Windows' registry and Linux's .desktop handler
+    // open piccoletto with it). A browser with no handler does nothing, so
+    // the browser stays the first choice and the app is beside it.
+    app.href = "piccoletto://join/" + link.room + "?t=" + link.token + beacon;
+    app.classList.remove("primary");
+    app.hidden = false;
+    desktop.hidden = false;
     document.getElementById("web").classList.add("primary");
   }
 }
