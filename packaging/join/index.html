@@ -32,10 +32,21 @@
   .shot { display: block; width: 100%; height: auto; image-rendering: pixelated; background: #000; }
   canvas.shot { aspect-ratio: 4 / 3; }
   .actions { display: flex; flex-wrap: wrap; gap: 14px; }
-  .actions .btn:not(.primary) { order: 1; }   /* the first choice first, whichever it is */
   .join { padding: 20px 22px; display: grid; gap: 16px; }
   .join p { margin: 0; color: var(--muted); }
   .bad { padding: 20px 22px; }
+  /* Play in piccoletto, folded under the browser button */
+  details.app { border-top: 1px dashed var(--muted); padding-top: 12px; }
+  details.app summary { cursor: pointer; font-weight: 700; list-style: none; display: flex; align-items: center; gap: 8px; }
+  details.app summary::-webkit-details-marker { display: none; }
+  details.app summary::before { content: "\25B8"; color: var(--accent); }
+  details.app[open] summary::before { content: "\25BE"; }
+  .steps { display: grid; gap: 14px; margin-top: 14px; }
+  .step { display: flex; gap: 12px; align-items: flex-start; }
+  .step .n { flex: none; width: 26px; height: 26px; display: grid; place-items: center; background: var(--accent); color: var(--on-accent); font-weight: 700; }
+  .step .col { display: flex; flex-direction: column; gap: 8px; min-width: 0; align-items: flex-start; }
+  .join .fine { font-size: 0.85em; line-height: 1.45; }
+  .more { font-size: 0.85em; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -61,22 +72,44 @@
   <img class="shot" id="shot" src="{{IMAGE}}" alt="" onerror="noise()">
   <section class="panel join" id="ok" hidden>
     <div class="actions">
-      <a class="btn primary" id="app" href="#" hidden>Open in piccoletto</a>
-      <a class="btn" id="web" href="#">Play in the browser</a>
+      <a class="btn primary" id="web" href="#">Play in the browser</a>
     </div>
-    <p id="desktop" hidden>Open in piccoletto works once piccoletto has been started on this computer
-      (it registers its piccoletto:// links then); without it, play in the browser.</p>
-    <p>piccoletto is piccolo's companion app: you watch the game, and play when the host gave you a seat
-      and a controller port is free. Nothing to sign up for, and nothing is kept once the session ends.</p>
-    <p>If it says it couldn't connect, your network and the host's can't reach each other directly
-      (the beacon only introduces you, it never relays the game).</p>
+    <details class="app" id="app-part" hidden>
+      <summary>Play in piccoletto</summary>
+      <div class="steps">
+        <div class="step"><span class="n">1</span><div class="col"><b>Get piccoletto</b>
+          <a class="btn" id="download" href="#" hidden>Download piccoletto</a>
+          <p class="fine" id="get-windows" hidden>Download the zip, unpack it, and run piccoletto once. Then close it.
+            This lets your browser open piccoletto links. Windows may say it doesn't recognize the app because
+            it isn't signed yet. If it does, click <i>More info</i> and then <i>Run anyway</i>.</p>
+          <p class="fine" id="get-android" hidden>piccoletto isn't on Google Play yet. Open the downloaded file,
+            and allow your browser to install apps when Android asks.</p>
+          <p class="fine" id="get-none" hidden>piccoletto isn't available for this system yet. It runs on
+            Windows and Android for now. You can play in the browser instead.</p>
+          <a class="more" href="https://releases.get-piccolo.app/piccoletto/latest/">Other releases &rsaquo;</a>
+        </div></div>
+        <div class="step"><span class="n">2</span><div class="col"><b>Open in piccoletto</b>
+          <a class="btn" id="app" href="#">Open this game in piccoletto</a>
+          <p class="fine" id="open-help">Your browser asks if it can open piccoletto. Choose Open. You can also
+            tick "always allow" so it doesn't ask again. If nothing happens, piccoletto isn't installed yet,
+            or it hasn't been run once.</p>
+          <p class="fine" id="open-built" hidden>This works if you built piccoletto yourself. Run it once first
+            so your browser can open it.</p>
+        </div></div>
+      </div>
+    </details>
+    <p>piccoletto is piccolo's companion app. It acts as a remote gamepad and a streaming client. You can
+      join and play as long as a seat is free. No sign ups, nothing is logged and nothing is stored once
+      the session ends.</p>
+    <p>If it says it couldn't connect, your network and the host's can't reach each other directly.
+      The beacon only introduces you to the host. It never relays the game.</p>
   </section>
   <section class="panel bad" id="ended" hidden>
-    <p>Nobody is playing on this link any more: the session ended, or the host made a new link.
-      Ask them for the new one.</p>
+    <p>Nobody is playing on this link any more. The session ended, or the host made a new link.
+      Ask the host for the new one.</p>
   </section>
   <section class="panel bad" id="bad" hidden>
-    <p>This link is missing its key (the part after the #). Copy the whole link again.</p>
+    <p>This link is missing its key, which is the part after the #. Copy the whole link again.</p>
   </section>
 </main>
 <!-- sites-footer (tools/sync-snippets.sh) -->
@@ -93,6 +126,11 @@
 // reaches a server, this one included). Nothing is sent from here.
 const PICCOLETTO_WEB = "https://get-piccolo.app/play/piccoletto/";
 const DEFAULT_BEACON = "beacon.get-piccolo.app";
+// The latest piccoletto for each system that has one (sideloaded: not in any
+// store yet). Other systems' builds are one link away, under Other releases.
+const RELEASES = "https://releases.get-piccolo.app/piccoletto/latest/";
+const DOWNLOAD_WINDOWS = RELEASES + "windows-x86_64/piccoletto-windows-x86_64.zip";
+const DOWNLOAD_ANDROID = RELEASES + "android-arm64-v8a/piccoletto-android-arm64-v8a.apk";
 
 function readLink() {
   // Either case (piccolo shows its links in capitals, so people type them
@@ -123,35 +161,47 @@ function show() {
   const beacon = link.beacon === "" ? "" : "&b=" + encodeURIComponent(link.beacon);
   const web = PICCOLETTO_WEB + "#join=" + link.room + "." + link.token + beacon;
   document.getElementById("web").href = web;
+  // Play in the browser is always the one big button: it works everywhere.
+  // piccoletto sits folded under it, with its download and the link that
+  // opens it. Nothing guesses whether piccoletto is installed (Andrés,
+  // 2026-12-18).
+  const part = document.getElementById("app-part");
   const app = document.getElementById("app");
-  const desktop = document.getElementById("desktop");
+  const download = document.getElementById("download");
+  const shown = { windows: false, android: false, none: false };
+  if (/iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+    // No piccoletto for iOS: the browser only.
+    part.hidden = true;
+    return;
+  }
+  part.hidden = false;
   if (/Android/i.test(navigator.userAgent)) {
     // The app if it's installed, else Chrome opens the fallback: piccoletto
     // in the browser.
-    const intent = "intent://join/" + link.room + "?t=" + link.token + beacon +
+    app.href = "intent://join/" + link.room + "?t=" + link.token + beacon +
       "#Intent;scheme=piccoletto;package=site.multitap.piccoletto;S.browser_fallback_url=" +
       encodeURIComponent(web) + ";end";
-    app.href = intent;
-    app.classList.add("primary");
-    app.hidden = false;
-    desktop.hidden = true;
-    document.getElementById("web").classList.remove("primary");
-  } else if (/iPhone|iPad|iPod/i.test(navigator.userAgent)) {
-    // No piccoletto for iOS: the browser only.
-    app.hidden = true;
-    desktop.hidden = true;
-    document.getElementById("web").classList.add("primary");
+    download.href = DOWNLOAD_ANDROID;
+    download.textContent = "Download piccoletto for Android (APK)";
+    shown.android = true;
   } else {
-    // A computer: the same link as Android's intent, as a plain
-    // piccoletto:// link (Windows' registry and Linux's .desktop handler
-    // open piccoletto with it). A browser with no handler does nothing, so
-    // the browser stays the first choice and the app is beside it.
+    // A computer: a plain piccoletto:// link, which Windows' registry and
+    // Linux's .desktop handler open piccoletto with.
     app.href = "piccoletto://join/" + link.room + "?t=" + link.token + beacon;
-    app.classList.remove("primary");
-    app.hidden = false;
-    desktop.hidden = false;
-    document.getElementById("web").classList.add("primary");
+    if (/Windows/i.test(navigator.userAgent)) {
+      download.href = DOWNLOAD_WINDOWS;
+      download.textContent = "Download piccoletto for Windows";
+      shown.windows = true;
+    } else {
+      shown.none = true;
+    }
   }
+  download.hidden = shown.none;
+  document.getElementById("get-windows").hidden = !shown.windows;
+  document.getElementById("get-android").hidden = !shown.android;
+  document.getElementById("get-none").hidden = !shown.none;
+  document.getElementById("open-help").hidden = shown.none;
+  document.getElementById("open-built").hidden = !shown.none;
 }
 
 // No screenshot (the beacon gave the white noise picture, or the picture
