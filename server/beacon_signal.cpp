@@ -1139,12 +1139,9 @@ static void http_page(BeaconSignal* signal, uint32_t index, const BeaconHttpRequ
     char base[BEACON_MAX_PUBLIC_URL + BEACON_HTTP_MAX_HOST + 16];
     http_base(signal, request, base, sizeof(base));
     char image[sizeof(base) + 64];
-    char url[sizeof(base) + 64];
-    snprintf(url, sizeof(url), "%s/join/%s", base, connection->route.room);
     uint32_t card = card_find(signal, connection->route.room);
     BeaconJoinPage shown;
     shown.title = "A piccolo session";
-    shown.page_url = url;
     shown.image_url = image;
     shown.image_width = BEACON_NOISE_WIDTH;
     shown.image_height = BEACON_NOISE_HEIGHT;

@@ -289,7 +289,6 @@ static void test_page()
     shown.image_url = "https://b.example/join/7hqelxhbgx2e3/card.png";
     shown.image_width = 768;
     shown.image_height = 672;
-    shown.page_url = "https://b.example/join/7hqelxhbgx2e3";
     size_t size = beacon_join_page_render(beacon_join_page_builtin(), &shown, page.data(), page.size());
     std::string text(page.data(), size);
     check(size > 0, "the built-in page renders");
@@ -302,6 +301,9 @@ static void test_page()
     check(text.find("<meta property=\"og:image:width\" content=\"768\">") != std::string::npos &&
               text.find("<meta property=\"og:image:height\" content=\"672\">") != std::string::npos,
           "og:image's size (WhatsApp)");
+    // No og:url: the server never sees the link's #key, and Discord links the
+    // card's title to og:url, so the card's link would lose the key.
+    check(text.find("og:url") == std::string::npos, "no og:url (it would drop the #key)");
     size_t noise_size = 0;
     const uint8_t* noise = beacon_join_noise(&noise_size);
     uint32_t noise_width = 0;
