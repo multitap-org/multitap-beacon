@@ -60,9 +60,13 @@ Field rules: REGISTER's and PRESENCE's ids `[0, count)` are non-zero and the ids
 REGISTERED's accepted is 0-8; every address has a non-zero port and zero padding.
 
 - **Meeting id** (computed by the peers, opaque to the server): first 16 bytes of
-  BLAKE2b("multitap beacon v1" || X25519(own static, other's static)). Both sides of a
-  pairing compute the same id; the server can't link it to keys or devices. (An all-zero
-  result is astronomically unlikely; if it happens, that pairing just can't use beacon.)
+  BLAKE2b("multitap beacon v2" || X25519(own static, other's static) || host's static public
+  key). Both sides of a pairing compute the same id for each direction; the server can't link
+  it to keys or devices. (An all-zero result is astronomically unlikely; if it happens, that
+  pairing just can't use beacon.) The host's key is in it since 2026-12-04 (v2): two piccolos
+  paired with each other are each the other's host, and with one id for both (v1) both
+  registered it, so a MEET could find the asker's own entry (the same family is preferred)
+  and introduce a device to itself.
 - **PRESENCE** (2026-11-22): a client asks which of up to 8 meeting ids are registered now (either
   family), to show its paired hosts ONLINE / OFFLINE without starting a meeting. Nothing is
   stored and nobody is told; PRESENT is smaller than PRESENCE. Primary socket only, under the same
@@ -245,7 +249,8 @@ Besides WebSocket, the same listener answers a few plain HTTP/1.1 requests (no U
 - The page is the same for everyone; its title and image are the card's (escaped), or a plain
   "A piccolo session" with the piccolo icon. Its script reads the token from the `#` and offers
   piccoletto: on Android an `intent://join/<room>?t=<token>` with piccoletto in the browser as
-  the fallback, elsewhere piccoletto in the browser
+  the fallback; on a computer a plain `piccoletto://join/<room>?t=<token>` (the installed app's
+  handler) beside piccoletto in the browser, the browser first; on iOS the browser only
   (`https://get-piccolo.app/play/piccoletto/#join=<room>.<token>`; `&b=<host>` is added for a
   beacon other than beacon.get-piccolo.app). The page sends nothing.
 - Cards live in memory only (64 by default, `--max-cards`), and are deleted 60 s after their

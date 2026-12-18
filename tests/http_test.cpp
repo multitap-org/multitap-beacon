@@ -99,7 +99,13 @@ static void test_routes()
     check(beacon_http_join_route("/join/7hqelxhbgx2e3/card", &route) && route.kind == BeaconJoinKind::CARD_PUT,
           "the upload");
     check(beacon_http_join_route("/join/noise.png", &route) && route.kind == BeaconJoinKind::NOISE, "the white noise");
-    const char* bad[] = {"/join/", "/join/7hqelxhbgx2e", "/join/7HQELXHBGX2E3", "/join/7hqelxhbgx2e1",
+    // Typed from piccolo's capitals: either case, the room lowercased.
+    check(beacon_http_join_route("/JOIN/7HQELXHBGX2E3", &route) && route.kind == BeaconJoinKind::PAGE &&
+              strcmp(route.room, "7hqelxhbgx2e3") == 0,
+          "an uppercase link: the page, its room lowercased");
+    check(beacon_http_join_route("/Join/7hQeLxhbgx2e3/", &route) && strcmp(route.room, "7hqelxhbgx2e3") == 0,
+          "mixed case too");
+    const char* bad[] = {"/join/", "/join/7hqelxhbgx2e", "/JOIN/7HQELXHBGX2E", "/join/7hqelxhbgx2e1",
                          "/join/7hqelxhbgx2e3x", "/join/7hqelxhbgx2e3/card.jpg", "/status/", "/joinx/7hqelxhbgx2e3",
                          "/join/7hqelxhbgx2e3/../x"};
     for (uint32_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
