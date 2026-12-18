@@ -95,14 +95,16 @@ const PICCOLETTO_WEB = "https://get-piccolo.app/play/piccoletto/";
 const DEFAULT_BEACON = "beacon.get-piccolo.app";
 
 function readLink() {
-  const path = /^\/join\/([a-z2-7]{13})\/?$/.exec(location.pathname);
-  const hash = /^#([a-z2-7]{26})$/.exec(location.hash);
+  // Either case (piccolo shows its links in capitals, so people type them
+  // that way; base32 has no case): lowercased from here on.
+  const path = /^\/join\/([a-z2-7]{13})\/?$/i.exec(location.pathname);
+  const hash = /^#([a-z2-7]{26})$/i.exec(location.hash);
   if (path === null || hash === null) {
     return null;
   }
   // A beacon other than the default travels with the link.
   const beacon = location.host === DEFAULT_BEACON ? "" : location.host;
-  return { room: path[1], token: hash[1], beacon: beacon };
+  return { room: path[1].toLowerCase(), token: hash[1].toLowerCase(), beacon: beacon };
 }
 
 function show() {

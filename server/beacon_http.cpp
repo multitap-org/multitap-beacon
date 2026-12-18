@@ -10,6 +10,7 @@
 #include <arpa/inet.h>
 #include <cstdio>
 #include <cstring>
+#include <strings.h>
 
 // ---------------------------------------------------------------------------
 // Text helpers (the same rules as beacon_ws's handshake)
@@ -337,9 +338,17 @@ BeaconHttpParse beacon_http_parse_request(const uint8_t* data, size_t size, Beac
     return BeaconHttpParse::OK;
 }
 
+// Either case: base32 has none (piccolo shows its links in capitals, its
+// pixel font has no others, so people type them that way; Andrés,
+// 2026-12-17). The route lowercases what it keeps.
 static bool is_base32_char(char c)
 {
-    return (c >= 'a' && c <= 'z') || (c >= '2' && c <= '7');
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '2' && c <= '7');
+}
+
+static char lower_ascii(char c)
+{
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
 }
 
 bool beacon_http_join_route(const char* target, BeaconJoinRoute* out)
@@ -347,9 +356,9 @@ bool beacon_http_join_route(const char* target, BeaconJoinRoute* out)
     *out = BeaconJoinRoute{};
     static const char PREFIX[] = "/join/";
     size_t prefix_size = sizeof(PREFIX) - 1;
-    if (strncmp(target, PREFIX, prefix_size) != 0)
+    if (strncasecmp(target, PREFIX, prefix_size) != 0)
     {
-        return false;
+        return false;   // ("/JOIN/" too: a link typed from piccolo's capitals)
     }
     const char* noise = target + prefix_size;
     if (strncmp(noise, "noise.png", 9) == 0 && (noise[9] == '\0' || noise[9] == '?'))
@@ -365,7 +374,10 @@ bool beacon_http_join_route(const char* target, BeaconJoinRoute* out)
             return false;
         }
     }
-    memcpy(out->room, room, BEACON_GUEST_ROOM_SIZE);
+    for (uint32_t i = 0; i < BEACON_GUEST_ROOM_SIZE; i++)
+    {
+        out->room[i] = lower_ascii(room[i]);
+    }
     out->room[BEACON_GUEST_ROOM_SIZE] = '\0';
     // What follows the room, up to a query string.
     const char* rest = room + BEACON_GUEST_ROOM_SIZE;
