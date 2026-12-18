@@ -98,6 +98,8 @@ static void test_routes()
           "the card");
     check(beacon_http_join_route("/join/7hqelxhbgx2e3/card", &route) && route.kind == BeaconJoinKind::CARD_PUT,
           "the upload");
+    check(beacon_http_join_route("/join/7hqelxhbgx2e3/seats", &route) && route.kind == BeaconJoinKind::SEATS_PUT,
+          "the seats");
     check(beacon_http_join_route("/join/noise.png", &route) && route.kind == BeaconJoinKind::NOISE, "the white noise");
     // Typed from piccolo's capitals: either case, the room lowercased.
     check(beacon_http_join_route("/JOIN/7HQELXHBGX2E3", &route) && route.kind == BeaconJoinKind::PAGE &&
@@ -106,7 +108,7 @@ static void test_routes()
     check(beacon_http_join_route("/Join/7hQeLxhbgx2e3/", &route) && strcmp(route.room, "7hqelxhbgx2e3") == 0,
           "mixed case too");
     const char* bad[] = {"/join/", "/join/7hqelxhbgx2e", "/JOIN/7HQELXHBGX2E", "/join/7hqelxhbgx2e1",
-                         "/join/7hqelxhbgx2e3x", "/join/7hqelxhbgx2e3/card.jpg", "/status/", "/joinx/7hqelxhbgx2e3",
+                         "/join/7hqelxhbgx2e3x", "/join/7hqelxhbgx2e3/card.jpg", "/join/7hqelxhbgx2e3/seat", "/status/", "/joinx/7hqelxhbgx2e3",
                          "/join/7hqelxhbgx2e3/../x"};
     for (uint32_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
     {
@@ -206,6 +208,72 @@ static void test_cards()
     check(!parse_upload(short_title.substr(0, 40), &u), "a title running past the body");
 }
 
+static bool parse_seats(uint8_t players_in, uint8_t player_seats, uint8_t spectators_in, uint8_t spectator_seats,
+                        BeaconSeatsUpload* out)
+{
+    uint8_t body[BEACON_SEATS_UPLOAD_SIZE];
+    memset(body, 7, BEACON_GUEST_CARD_KEY_SIZE);
+    body[32] = players_in;
+    body[33] = player_seats;
+    body[34] = spectators_in;
+    body[35] = spectator_seats;
+    return beacon_seats_parse_upload(body, sizeof(body), out);
+}
+
+static void test_seats()
+{
+    BeaconSeatsUpload u;
+    check(parse_seats(1, 2, 0, 3, &u) && u.card_key[31] == 7 && u.seats.players_in == 1 && u.seats.player_seats == 2 &&
+              u.seats.spectators_in == 0 && u.seats.spectator_seats == 3,
+          "seats parse");
+    check(parse_seats(16, 16, 16, 16, &u), "the most seats");
+    check(parse_seats(0, 0, 0, 1, &u) && parse_seats(0, 1, 0, 0, &u), "one kind of seat only");
+    check(!parse_seats(0, 17, 0, 0, &u) && !parse_seats(0, 0, 0, 17, &u), "over 16 seats");
+    check(!parse_seats(3, 2, 0, 3, &u) && !parse_seats(0, 2, 4, 3, &u), "more in than seats");
+    check(!parse_seats(0, 0, 0, 0, &u), "no seat at all");
+    uint8_t body[BEACON_SEATS_UPLOAD_SIZE + 1] = {};
+    body[33] = 2;
+    check(!beacon_seats_parse_upload(body, BEACON_SEATS_UPLOAD_SIZE - 1, &u) &&
+              !beacon_seats_parse_upload(body, BEACON_SEATS_UPLOAD_SIZE + 1, &u) &&
+              beacon_seats_parse_upload(body, BEACON_SEATS_UPLOAD_SIZE, &u),
+          "exactly 36 bytes");
+
+    char line[64];
+    BeaconSeats seats;
+    seats.players_in = 1;
+    seats.player_seats = 2;
+    seats.spectators_in = 0;
+    seats.spectator_seats = 3;
+    check(beacon_seats_line(&seats, line, sizeof(line)) > 0 &&
+              strcmp(line, "PLAYERS 1 OF 2 \xc2\xb7 SPECTATORS 0 OF 3") == 0 && !beacon_seats_full(&seats),
+          "both kinds");
+    seats.spectator_seats = 0;
+    check(beacon_seats_line(&seats, line, sizeof(line)) > 0 && strcmp(line, "PLAYERS 1 OF 2") == 0,
+          "no spectator seats: players only");
+    seats.player_seats = 0;
+    seats.players_in = 0;
+    seats.spectators_in = 2;
+    seats.spectator_seats = 4;
+    check(beacon_seats_line(&seats, line, sizeof(line)) > 0 && strcmp(line, "SPECTATORS 2 OF 4") == 0,
+          "no player seats: spectators only");
+    seats.spectators_in = 4;
+    check(beacon_seats_full(&seats) && beacon_seats_line(&seats, line, sizeof(line)) > 0 &&
+              strcmp(line, "SPECTATORS 4 OF 4 \xc2\xb7 FULL") == 0,
+          "every seat taken: the counts, then FULL");
+    seats.players_in = 2;
+    seats.player_seats = 2;
+    seats.spectators_in = 3;
+    seats.spectator_seats = 3;
+    check(beacon_seats_line(&seats, line, sizeof(line)) > 0 &&
+              strcmp(line, "PLAYERS 2 OF 2 \xc2\xb7 SPECTATORS 3 OF 3 \xc2\xb7 FULL") == 0,
+          "both kinds full");
+    seats.spectators_in = 0;
+    seats.spectator_seats = 0;
+    check(beacon_seats_line(&seats, line, sizeof(line)) > 0 && strcmp(line, "PLAYERS 2 OF 2 \xc2\xb7 FULL") == 0,
+          "players full, no spectator seats: full");
+    check(beacon_seats_line(&seats, line, 4) == 0, "a line that doesn't fit");
+}
+
 static void test_page()
 {
     char out[64];
@@ -241,6 +309,33 @@ static void test_page()
     check(beacon_png_size(noise, noise_size, &noise_width, &noise_height) && noise_width == BEACON_NOISE_WIDTH &&
               noise_height == BEACON_NOISE_HEIGHT,
           "the white noise PNG is compiled in, at its stated size");
+    check(text.find("data-state=\"live\"") != std::string::npos &&
+              text.find("<p class=\"seats\" id=\"seats\"></p>") != std::string::npos,
+          "no seats known: an empty line (hidden by CSS), live");
+
+    shown.seats = "PLAYERS 1 OF 2 \xc2\xb7 SPECTATORS 0 OF 3";
+    size = beacon_join_page_render(beacon_join_page_builtin(), &shown, page.data(), page.size());
+    text = std::string(page.data(), size);
+    check(text.find("<p class=\"seats\" id=\"seats\">PLAYERS 1 OF 2 \xc2\xb7 SPECTATORS 0 OF 3</p>") !=
+              std::string::npos,
+          "the seats line");
+    shown.seats = "PLAYERS 2 OF 2 \xc2\xb7 FULL";
+    shown.full = true;
+    size = beacon_join_page_render(beacon_join_page_builtin(), &shown, page.data(), page.size());
+    text = std::string(page.data(), size);
+    check(text.find("data-state=\"full\"") != std::string::npos &&
+              text.find(">PLAYERS 2 OF 2 \xc2\xb7 FULL</p>") != std::string::npos &&
+              text.find("No free seat</button>") != std::string::npos &&
+              text.find("This session is full right now. A seat opens when someone leaves") != std::string::npos,
+          "full: state full (the script offers no joining), the sentence is in the page");
+    shown.ended = true;
+    size = beacon_join_page_render(beacon_join_page_builtin(), &shown, page.data(), page.size());
+    text = std::string(page.data(), size);
+    check(text.find("data-state=\"ended\"") != std::string::npos, "ended wins over full");
+    shown.ended = false;
+    shown.full = false;
+    shown.seats = "";
+
     check(beacon_join_page_render(beacon_join_page_builtin(), &shown, page.data(), 100) == 0,
           "a page that doesn't fit");
 
@@ -257,6 +352,7 @@ int main()
     test_routes();
     test_derivations();
     test_cards();
+    test_seats();
     test_page();
     if (g_failures != 0)
     {

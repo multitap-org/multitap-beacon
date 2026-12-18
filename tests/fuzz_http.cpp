@@ -1,7 +1,7 @@
 // libFuzzer target for beacon_http: the request parser never reads past
 // `size`, and an accepted request ends with its blank line and fits the
-// limits; the join route and the card upload parser hold their rules on the
-// same bytes.
+// limits; the join route and the card and seats upload parsers hold their
+// rules on the same bytes.
 
 #include "beacon_http.h"
 
@@ -47,6 +47,19 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
         }
         char escaped[BEACON_CARD_MAX_TITLE * 6 + 1];
         if (beacon_html_escape(upload.title, escaped, sizeof(escaped)) == 0 || strchr(escaped, '<') != nullptr)
+        {
+            abort();
+        }
+    }
+    BeaconSeatsUpload seats;
+    if (beacon_seats_parse_upload(data, size, &seats))
+    {
+        const BeaconSeats* c = &seats.seats;
+        char line[64];
+        if (size != BEACON_SEATS_UPLOAD_SIZE || c->player_seats > BEACON_SEATS_MAX ||
+            c->spectator_seats > BEACON_SEATS_MAX || c->players_in > c->player_seats ||
+            c->spectators_in > c->spectator_seats || c->player_seats + c->spectator_seats == 0 ||
+            beacon_seats_line(c, line, sizeof(line)) == 0)
         {
             abort();
         }

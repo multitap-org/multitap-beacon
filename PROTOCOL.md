@@ -228,6 +228,7 @@ Besides WebSocket, the same listener answers a few plain HTTP/1.1 requests (no U
 | GET or HEAD `/join/<room>` | the join page (HTML): opens piccoletto, with og:title / og:image for chat apps |
 | GET or HEAD `/join/<room>/card.png` | the card's PNG, or 404 |
 | POST `/join/<room>/card` | 204, or 400 / 403 / 404 / 413 / 429 / 503 |
+| POST `/join/<room>/seats` | 204, or 400 / 403 / 404 / 429 / 503 |
 
 - A link is `https://<beacon>/join/<room>#<token>`. The token (26 base32 characters, 130 bits)
   is after the `#`: browsers never send it, so beacon never sees it. From it (BLAKE2b, `||` is
@@ -246,6 +247,21 @@ Besides WebSocket, the same listener answers a few plain HTTP/1.1 requests (no U
   host is in its guest room (404 otherwise, checked before the body is read and again after);
   a card key that doesn't hash to the room: 403. One card per room; replacing it 4 times a
   minute at most (429).
+- The seats upload says how many are in the session, numbers only (never names). Its body is
+  exactly 36 bytes (Content-Length 36, else 400): card key (32), players in (1), player seats
+  (1), spectators in (1), spectator seats (1). Each seat count is 0-16, no more in than seats
+  for either kind, at least one seat in all (else 400). The card key is checked like the
+  card's (403), and the room's host must be in its guest room (404, checked before the body
+  and again after). 30 a minute per room, burst 10 (429): the host sends on every join and
+  leave, and every 20 s. The seats are kept with the room's card, or alone when the card
+  hasn't come (or never comes); a card upload keeps the seats and a seats upload keeps the
+  card. They are forgotten with the card, 60 s after the guest room ends. An older host sends
+  nothing, and a host ignores a 404 from an older beacon (no `/seats` route).
+- The page shows the seats under its title: `PLAYERS 1 OF 2 · SPECTATORS 0 OF 3` (a kind with
+  0 seats left out). With every seat taken (a kind with 0 seats counts as full) it adds
+  ` · FULL`, and instead of the join buttons it shows a disabled "No free seat" and a sentence:
+  its script offers no way to join. No line when no seats were sent, or once the room has
+  ended. Seats alone don't change the page's title, image or og tags.
 - The page is the same for everyone; its title and image are the card's (escaped), or a plain
   "A piccolo session" with the piccolo icon. Its script reads the token from the `#` and offers
   piccoletto: on Android an `intent://join/<room>?t=<token>` with piccoletto in the browser as
@@ -253,12 +269,12 @@ Besides WebSocket, the same listener answers a few plain HTTP/1.1 requests (no U
   handler) beside piccoletto in the browser, the browser first; on iOS the browser only
   (`https://get-piccolo.app/play/piccoletto/#join=<room>.<token>`; `&b=<host>` is added for a
   beacon other than beacon.get-piccolo.app). The page sends nothing.
-- Cards live in memory only (64 by default, `--max-cards`), and are deleted 60 s after their
+- Cards (with their seats) live in memory only (64 by default, `--max-cards`), and are deleted 60 s after their
   guest room ends (the grace covers a host's reconnect). A card being sent when it's replaced
   or deleted is cut off (the connection closes).
 - Strict subset: one request per connection (`Connection: close`), heads up to 4 KiB, no
   chunked bodies, no body on GET. Uploads and pages take a slot from small pools (4 and 32 by
-  default): with none free, 503. 20 s to send an upload's body, 30 s to read a response.
+  default): with none free, 503 (a seats body is small and needs no upload slot). 20 s to send an upload's body, 30 s to read a response.
 
 ### Limits
 
@@ -277,8 +293,8 @@ header to the client's address (it ignores what clients send unless told to trus
   fuzzed on its own: STUN's attribute list (only walked to check that it fits), the WebSocket
   handshake (HTTP headers, at most 4 KiB, strict) and frames, SIGNAL's blob (never read:
   its length comes from the frame, capped at 4096), and the guest links' HTTP requests and
-  card uploads (fuzzed: request heads, the upload's fields, the PNG's IHDR; the rest of the
-  PNG is never read, only served back with nosniff).
+  card and seats uploads (fuzzed: request heads, the uploads' fields, the PNG's IHDR; the
+  rest of the PNG is never read, only served back with nosniff).
 - The server is not authenticated in v1 (phase 2: signed directory). A spoofed INTRO can at
   most make a peer send PUNCHes (32 bytes, 50 of them) to some address, and only for an id the
   peer has registered or asked for.

@@ -13,6 +13,8 @@
 // - GET  /join/<room>/card.png   the card's screenshot;
 // - POST /join/<room>/card       the host puts the card (title + screenshot),
 //                                proving it owns the room with the card key;
+// - POST /join/<room>/seats      the host puts how many are in (numbers only),
+//                                with the same proof;
 // - GET  /join/noise.png         white noise, the picture of a card without a
 //                                screenshot (and of a room with no card).
 // The room is derived from the card key, and the card key from the token:
@@ -45,6 +47,10 @@ constexpr uint32_t BEACON_NOISE_WIDTH = 480;           // packaging/join/noise.p
 constexpr uint32_t BEACON_NOISE_HEIGHT = 360;
 // An upload's body: the card key, the title's length (1 byte), the title, the PNG.
 constexpr uint32_t BEACON_CARD_MAX_UPLOAD = BEACON_GUEST_CARD_KEY_SIZE + 1 + BEACON_CARD_MAX_TITLE + BEACON_CARD_MAX_PNG;
+// A seats upload's body: the card key, then players in, player seats,
+// spectators in, spectator seats (1 byte each).
+constexpr uint32_t BEACON_SEATS_UPLOAD_SIZE = BEACON_GUEST_CARD_KEY_SIZE + 4;
+constexpr uint8_t BEACON_SEATS_MAX = 16;             // per kind of seat
 
 enum class BeaconHttpParse : uint8_t
 {
@@ -78,6 +84,7 @@ enum class BeaconJoinKind : uint8_t
     PAGE,       // /join/<room>
     CARD_PNG,   // /join/<room>/card.png
     CARD_PUT,   // /join/<room>/card
+    SEATS_PUT,  // /join/<room>/seats
     NOISE,      // /join/noise.png (no room)
 };
 
@@ -95,6 +102,21 @@ struct BeaconCardUpload
     uint32_t png_size = 0;
     uint32_t width = 0;
     uint32_t height = 0;
+};
+
+// How many are in a guest room, and how many fit (numbers only, never names).
+struct BeaconSeats
+{
+    uint8_t players_in = 0;
+    uint8_t player_seats = 0;
+    uint8_t spectators_in = 0;
+    uint8_t spectator_seats = 0;
+};
+
+struct BeaconSeatsUpload
+{
+    uint8_t card_key[BEACON_GUEST_CARD_KEY_SIZE] = {};
+    BeaconSeats seats = {};
 };
 
 // The request head at the start of `data`. INCOMPLETE until the blank line
@@ -117,6 +139,18 @@ bool beacon_png_size(const uint8_t* data, size_t size, uint32_t* width, uint32_t
 // characters, a PNG within the limits, or none (a card with only its title).
 bool beacon_card_parse_upload(const uint8_t* body, size_t size, BeaconCardUpload* out);
 
+// A seats upload's body: exactly BEACON_SEATS_UPLOAD_SIZE bytes, each seat
+// count 0-BEACON_SEATS_MAX, no more in than seats, at least one seat in all.
+bool beacon_seats_parse_upload(const uint8_t* body, size_t size, BeaconSeatsUpload* out);
+
+// True when every seat is taken (nobody else can join).
+bool beacon_seats_full(const BeaconSeats* seats);
+
+// The join page's line: "PLAYERS 1 OF 2 · SPECTATORS 0 OF 3" (a kind
+// with no seats left out), with " · FULL" added when every seat is taken
+// ("PLAYERS 2 OF 2 · FULL"). Returns the length, 0 if it doesn't fit.
+size_t beacon_seats_line(const BeaconSeats* seats, char* out, size_t capacity);
+
 // Copies `text` into `out` with & < > " ' as entities. Returns the length,
 // 0 if it doesn't fit (`out` NUL-terminated either way when capacity > 0).
 size_t beacon_html_escape(const char* text, char* out, size_t capacity);
@@ -131,12 +165,14 @@ struct BeaconJoinPage
     uint32_t    image_height = 0;
     const char* page_url = "";      // absolute
     bool        ended = false;      // the room's host is gone: Game offline, no buttons
+    const char* seats = "";         // the seats line ("" = none: no seats known)
+    bool        full = false;       // no seat left: no buttons, the full-session sentence
 };
 
 // Fills the join page template: {{TITLE}}, {{DESCRIPTION}}, {{IMAGE}},
-// {{URL}} (escaped), {{IMAGE_WIDTH}}, {{IMAGE_HEIGHT}}, {{STATE}} ("live" or
-// "ended"). Returns the length,
-// 0 if it doesn't fit.
+// {{URL}} (escaped), {{IMAGE_WIDTH}}, {{IMAGE_HEIGHT}}, {{SEATS}} (escaped),
+// {{STATE}} ("live", "full" or "ended"; ended wins). Returns the length, 0 if
+// it doesn't fit.
 size_t beacon_join_page_render(const char* page_template, const BeaconJoinPage* page, char* out, size_t capacity);
 
 // The white noise PNG (packaging/join/noise.png, compiled in).

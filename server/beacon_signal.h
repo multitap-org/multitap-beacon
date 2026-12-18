@@ -26,10 +26,10 @@
 //   connection keeps its rooms' slot numbers.
 //
 // HTTP (beacon_http.h): a request without an Upgrade header is plain HTTP:
-// the guest links' join page, their cards, and the hosts' card uploads. One
-// request per connection (Connection: close). A card is kept in memory only,
-// one per guest room, and deleted BEACON_CARD_ORPHAN_MS after its guest room
-// ends. Pages and uploads take a slot from small pools allocated at open;
+// the guest links' join page, their cards, and the hosts' card and seats
+// uploads. One request per connection (Connection: close). A card entry is
+// kept in memory only, one per guest room (its card, its seats, or both), and
+// deleted BEACON_CARD_ORPHAN_MS after its guest room ends. Pages and uploads take a slot from small pools allocated at open;
 // with none free the answer is 503.
 //
 // The caller owns the epoll loop: beacon_signal_open() registers the
@@ -70,6 +70,8 @@ constexpr uint64_t BEACON_HTTP_SEND_MS = 30000;         // to send a response (a
 constexpr uint64_t BEACON_CARD_ORPHAN_MS = 60000;       // a card outlives its guest room this long (a host's reconnect)
 constexpr uint32_t BEACON_HTTP_PAGE_SIZE = 48 * 1024;   // a rendered join page
 constexpr uint32_t BEACON_CARD_PUTS_PER_MINUTE = 4;     // per card: replacing it
+constexpr uint32_t BEACON_SEATS_PUTS_PER_MINUTE = 30;   // per room: the host sends on every join / leave
+constexpr uint32_t BEACON_SEATS_PUT_BURST = 10;         // and every 20 s
 constexpr uint32_t BEACON_MAX_PUBLIC_URL = 128;
 
 // An address range: `prefix` bits of `ip` (IPv4 as ::ffff:a.b.c.d, so an
@@ -108,7 +110,7 @@ enum class BeaconConnectionState : uint8_t
     HANDSHAKE,      // waiting for the HTTP request
     OPEN,           // frames
     CLOSING,        // a close frame or an HTTP response queued: input ignored, closed once sent
-    HTTP_BODY,      // receiving a card upload's body
+    HTTP_BODY,      // receiving a card or seats upload's body
 };
 
 enum class BeaconBodyKind : uint8_t
@@ -165,11 +167,16 @@ struct BeaconRoom
     uint8_t guest_room = 0;                 // made by a GUEST_HOST JOIN
 };
 
+// A guest room's entry: its card (title + PNG) and its seats, each put on its
+// own; either may be missing (seats can come before the card, or alone).
 struct BeaconCard
 {
     uint8_t used = 0;
     char room[BEACON_GUEST_ROOM_SIZE + 1] = {};
     BeaconId meeting = {};                  // the guest room it belongs to
+    uint8_t has_card = 0;                   // a card was put: title (and maybe PNG) below
+    uint8_t has_seats = 0;                  // seats were put
+    BeaconSeats seats = {};
     char title[BEACON_CARD_MAX_TITLE + 1] = {};
     uint32_t png_size = 0;                  // the PNG: card_data[index * BEACON_CARD_MAX_PNG, + png_size); 0 = none
     uint32_t width = 0;                     // its size (the page's og:image:width / height)
@@ -178,6 +185,8 @@ struct BeaconCard
     uint64_t orphan_since_ms = 0;           // its guest room is gone since (0: it's live)
     uint64_t puts_last_ms = 0;
     uint64_t put_tokens_milli = 0;
+    uint64_t seats_last_ms = 0;
+    uint64_t seats_tokens_milli = 0;
 };
 
 struct BeaconSignalStats
@@ -202,9 +211,10 @@ struct BeaconSignalStats
     uint64_t http_refused = 0;          // 4xx / 5xx answers
     uint64_t cards_put = 0;
     uint64_t cards_deleted = 0;
+    uint64_t seats_put = 0;
     uint32_t open = 0;                  // connections in use now
     uint32_t rooms = 0;                 // rooms in use now
-    uint32_t cards = 0;                 // cards in memory now
+    uint32_t cards = 0;                 // card entries in memory now (a card, seats, or both)
 };
 
 struct BeaconSignal
@@ -251,7 +261,8 @@ void beacon_signal_event(BeaconSignal* signal, uint32_t index, uint32_t events, 
 // Timeouts, about once a second.
 void beacon_signal_tick(BeaconSignal* signal, uint64_t now_ms);
 
-// The card of guest room `room` (13 base32 characters), or nullptr.
+// The card entry of guest room `room` (13 base32 characters), or nullptr. It
+// may hold only seats (has_card 0).
 const BeaconCard* beacon_signal_card(const BeaconSignal* signal, const char* room);
 
 // True if `room` is a guest room whose host is connected (cards live as long

@@ -29,12 +29,16 @@
   main.wrap { padding-top: 40px; padding-bottom: 48px; display: grid; gap: 24px; max-width: 760px; }
   h1 { margin: 0; }
   .lede { margin: -8px 0 0; color: var(--muted); }
+  /* How many are in (numbers only): empty when the host doesn't say */
+  .seats { margin: -8px 0 0; font-weight: 700; letter-spacing: 0.08em; color: var(--accent); }
+  .seats:empty { display: none; }
   .shot { display: block; width: 100%; height: auto; image-rendering: pixelated; background: #000; }
   canvas.shot { aspect-ratio: 4 / 3; }
   .actions { display: flex; flex-wrap: wrap; gap: 14px; }
   .join { padding: 20px 22px; display: grid; gap: 16px; }
   .join p { margin: 0; color: var(--muted); }
   .bad { padding: 20px 22px; }
+  .btn[disabled], .btn[disabled]:hover { opacity: 0.5; cursor: not-allowed; transform: none; box-shadow: 4px 4px 0 var(--shadow); }
   /* Play in piccoletto, folded under the browser button */
   details.app { border-top: 1px dashed var(--muted); padding-top: 12px; }
   details.app summary { cursor: pointer; font-weight: 700; list-style: none; display: flex; align-items: center; gap: 8px; }
@@ -69,6 +73,7 @@
 <main class="wrap">
   <h1>{{TITLE}}</h1>
   <p class="lede">{{DESCRIPTION}}</p>
+  <p class="seats" id="seats">{{SEATS}}</p>
   <img class="shot" id="shot" src="{{IMAGE}}" alt="" onerror="noise()">
   <section class="panel join" id="ok" hidden>
     <div class="actions">
@@ -108,6 +113,12 @@
     <p>Nobody is playing on this link any more. The session ended, or the host made a new link.
       Ask the host for the new one.</p>
   </section>
+  <section class="panel join" id="full" hidden>
+    <div class="actions">
+      <button class="btn primary" type="button" disabled>No free seat</button>
+    </div>
+    <p>This session is full right now. A seat opens when someone leaves, so try this link again in a while.</p>
+  </section>
   <section class="panel bad" id="bad" hidden>
     <p>This link is missing its key, which is the part after the #. Copy the whole link again.</p>
   </section>
@@ -146,10 +157,13 @@ function readLink() {
 }
 
 function show() {
-  if (document.body.dataset.state === "ended") {
+  // Ended, or every seat taken: no way to join from here, only the sentence.
+  const state = document.body.dataset.state;
+  if (state === "ended" || state === "full") {
     document.getElementById("ok").hidden = true;
     document.getElementById("bad").hidden = true;
-    document.getElementById("ended").hidden = false;
+    document.getElementById("ended").hidden = state !== "ended";
+    document.getElementById("full").hidden = state !== "full";
     return;
   }
   const link = readLink();

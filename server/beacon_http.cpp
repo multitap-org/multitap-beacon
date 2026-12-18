@@ -397,6 +397,11 @@ bool beacon_http_join_route(const char* target, BeaconJoinRoute* out)
         out->kind = BeaconJoinKind::CARD_PUT;
         return true;
     }
+    if (rest_size == 6 && strncmp(rest, "/seats", 6) == 0)
+    {
+        out->kind = BeaconJoinKind::SEATS_PUT;
+        return true;
+    }
     return false;
 }
 
@@ -565,6 +570,72 @@ bool beacon_card_parse_upload(const uint8_t* body, size_t size, BeaconCardUpload
 }
 
 // ---------------------------------------------------------------------------
+// Seats
+// ---------------------------------------------------------------------------
+
+bool beacon_seats_parse_upload(const uint8_t* body, size_t size, BeaconSeatsUpload* out)
+{
+    *out = BeaconSeatsUpload{};
+    if (size != BEACON_SEATS_UPLOAD_SIZE)
+    {
+        return false;
+    }
+    memcpy(out->card_key, body, BEACON_GUEST_CARD_KEY_SIZE);
+    const uint8_t* counts = body + BEACON_GUEST_CARD_KEY_SIZE;
+    BeaconSeats seats;
+    seats.players_in = counts[0];
+    seats.player_seats = counts[1];
+    seats.spectators_in = counts[2];
+    seats.spectator_seats = counts[3];
+    if (seats.player_seats > BEACON_SEATS_MAX || seats.spectator_seats > BEACON_SEATS_MAX ||
+        seats.players_in > seats.player_seats || seats.spectators_in > seats.spectator_seats ||
+        seats.player_seats + seats.spectator_seats == 0)
+    {
+        return false;
+    }
+    out->seats = seats;
+    return true;
+}
+
+bool beacon_seats_full(const BeaconSeats* seats)
+{
+    return seats->players_in == seats->player_seats && seats->spectators_in == seats->spectator_seats;
+}
+
+size_t beacon_seats_line(const BeaconSeats* seats, char* out, size_t capacity)
+{
+    if (capacity == 0)
+    {
+        return 0;
+    }
+    // The parts joined by " · " (U+00B7 in UTF-8); a kind with no seats is
+    // left out.
+    static const char DOT[] = " \xc2\xb7 ";
+    char players[32] = "";
+    char spectators[32] = "";
+    if (seats->player_seats > 0)
+    {
+        snprintf(players, sizeof(players), "PLAYERS %u OF %u", static_cast<unsigned>(seats->players_in),
+                 static_cast<unsigned>(seats->player_seats));
+    }
+    if (seats->spectator_seats > 0)
+    {
+        snprintf(spectators, sizeof(spectators), "SPECTATORS %u OF %u", static_cast<unsigned>(seats->spectators_in),
+                 static_cast<unsigned>(seats->spectator_seats));
+    }
+    bool both = players[0] != '\0' && spectators[0] != '\0';
+    bool full = beacon_seats_full(seats);
+    int written = snprintf(out, capacity, "%s%s%s%s%s", players, both ? DOT : "", spectators, full ? DOT : "",
+                           full ? "FULL" : "");
+    if (written <= 0 || static_cast<size_t>(written) >= capacity)
+    {
+        out[0] = '\0';
+        return 0;
+    }
+    return static_cast<size_t>(written);
+}
+
+// ---------------------------------------------------------------------------
 // The page and responses
 // ---------------------------------------------------------------------------
 
@@ -628,14 +699,15 @@ size_t beacon_join_page_render(const char* page_template, const BeaconJoinPage* 
 {
     // Every value escaped once, up front (the largest: a description with 64
     // bytes of title, each an entity of 6, or a URL).
-    constexpr uint32_t VALUES = 7;
+    constexpr uint32_t VALUES = 8;
     char values[VALUES][1024];
     char width[16];
     char height[16];
     snprintf(width, sizeof(width), "%u", page->image_width);
     snprintf(height, sizeof(height), "%u", page->image_height);
+    const char* state = page->ended ? "ended" : (page->full ? "full" : "live");
     const char* raw[VALUES] = {page->title, page->description, page->image_url, page->page_url, width, height,
-                               page->ended ? "ended" : "live"};
+                               state, page->seats};
     for (uint32_t i = 0; i < VALUES; i++)
     {
         if (beacon_html_escape(raw[i], values[i], sizeof(values[i])) == 0 && raw[i][0] != '\0')
@@ -645,8 +717,8 @@ size_t beacon_join_page_render(const char* page_template, const BeaconJoinPage* 
     }
     // {{IMAGE_WIDTH}} before {{IMAGE}}: the longer name is tried first.
     static const char* const NAMES[VALUES] = {"{{TITLE}}", "{{DESCRIPTION}}", "{{IMAGE}}", "{{URL}}",
-                                              "{{IMAGE_WIDTH}}", "{{IMAGE_HEIGHT}}", "{{STATE}}"};
-    static const uint32_t ORDER[VALUES] = {4, 5, 0, 1, 2, 3, 6};
+                                              "{{IMAGE_WIDTH}}", "{{IMAGE_HEIGHT}}", "{{STATE}}", "{{SEATS}}"};
+    static const uint32_t ORDER[VALUES] = {4, 5, 0, 1, 2, 3, 6, 7};
     size_t used = 0;
     const char* at = page_template;
     while (*at != '\0')

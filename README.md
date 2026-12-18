@@ -304,7 +304,8 @@ which only pages served over http can use.
 
 The same listener answers plain HTTP for guest links: `GET /join/<room>` (the
 join page, compiled in from [`packaging/join/index.html`](packaging/join/index.html)),
-`GET /join/<room>/card.png` and the host's `POST /join/<room>/card`. Send
+`GET /join/<room>/card.png` and the host's `POST /join/<room>/card` and
+`POST /join/<room>/seats`. Send
 `/join/` to beacon like `/signal` (Caddy: `handle /join/*`; NPM: a custom
 location `/join/` to the same forward host, Cache Assets off). The page
 takes the sites' look from `/status/_site/v1/` on the same name, so serve the

@@ -1073,10 +1073,160 @@ static void test_http_cards()
     harness_close(&h);
 }
 
+static std::string seats_put(const char* room, const uint8_t key[32], uint8_t players_in, uint8_t player_seats,
+                             uint8_t spectators_in, uint8_t spectator_seats)
+{
+    std::string body(reinterpret_cast<const char*>(key), 32);
+    body += static_cast<char>(players_in);
+    body += static_cast<char>(player_seats);
+    body += static_cast<char>(spectators_in);
+    body += static_cast<char>(spectator_seats);
+    return std::string("POST /join/") + room + "/seats HTTP/1.1\r\nHost: beacon.example\r\nContent-Length: " +
+           std::to_string(body.size()) + "\r\n\r\n" + body;
+}
+
+static bool status_is(const std::string& response, const char* status)
+{
+    return response.compare(0, 12, std::string("HTTP/1.1 ") + status) == 0;
+}
+
+static void test_http_seats()
+{
+    Harness h;
+    BeaconSignalConfig config = {};
+    config.message_burst = 200;
+    config.max_connections_per_source = 64;
+    check(harness_open(&h, &config), "signaling listener opens");
+
+    const char* room = "7hqelxhbgx2e3";
+    uint8_t key[32];
+    static const char KEY_HEX[] = "08df115380262124acd5de50e376071f05ef0e65857d278af6e0f52d01b4e1c2";
+    for (uint32_t i = 0; i < 32; i++)
+    {
+        unsigned value = 0;
+        sscanf(KEY_HEX + i * 2, "%2x", &value);
+        key[i] = static_cast<uint8_t>(value);
+    }
+    uint8_t other_key[32];
+    for (uint32_t i = 0; i < 32; i++)
+    {
+        other_key[i] = static_cast<uint8_t>(i);
+    }
+    std::string page_get = http_get("GET", std::string("/join/") + room);
+
+    check(status_is(http_exchange(&h, seats_put(room, key, 1, 2, 0, 3), 0), "404"),
+          "seats before the room is live: 404");
+
+    int host = client_open(&h);
+    BeaconSignalingMessage m;
+    m.type = BeaconSignalingType::JOIN;
+    m.role = BeaconRole::GUEST_HOST;
+    beacon_guest_meeting_id(room, &m.room);
+    client_send(&h, host, client_frame(0x82, encode(&m)));
+    BeaconSignalingMessage reply;
+    std::string raw;
+    check(read_message(&h, host, &reply, &raw) && reply.type == BeaconSignalingType::JOINED, "the host's guest room");
+
+    std::string page = http_exchange(&h, page_get, 0);
+    check(page.find("<p class=\"seats\" id=\"seats\"></p>") != std::string::npos &&
+              page.find("data-state=\"live\"") != std::string::npos,
+          "no seats sent (an older host): no line");
+
+    // Refusals: none of them make an entry.
+    std::string short_body = std::string("POST /join/") + room +
+                             "/seats HTTP/1.1\r\nHost: x\r\nContent-Length: 35\r\n\r\n" + std::string(35, '\0');
+    check(status_is(http_exchange(&h, short_body, 0), "400"), "a body of 35 bytes: 400");
+    std::string no_length = std::string("POST /join/") + room + "/seats HTTP/1.1\r\nHost: x\r\n\r\n";
+    check(status_is(http_exchange(&h, no_length, 0), "400"), "no Content-Length: 400");
+    check(status_is(http_exchange(&h, seats_put(room, key, 3, 2, 0, 3), 0), "400"), "more players in than seats: 400");
+    check(status_is(http_exchange(&h, seats_put(room, key, 0, 17, 0, 0), 0), "400"), "17 seats: 400");
+    check(status_is(http_exchange(&h, seats_put(room, key, 0, 0, 0, 0), 0), "400"), "no seat at all: 400");
+    check(status_is(http_exchange(&h, seats_put(room, other_key, 1, 2, 0, 3), 0), "403"),
+          "another key for this room: 403");
+    check(status_is(http_exchange(&h, seats_put("4ecvcngq5gk2z", other_key, 1, 2, 0, 3), 0), "404"),
+          "a room with no live host: 404");
+    check(status_is(http_exchange(&h, http_get("GET", std::string("/join/") + room + "/seats"), 0), "404"),
+          "GET on the seats: 404");
+    check(beacon_signal_card(&h.signal, room) == nullptr && h.signal.stats.cards == 0, "refusals keep no entry");
+
+    // Seats before any card: an entry with no title and no picture.
+    std::string put = seats_put(room, key, 1, 2, 0, 3);
+    check(status_is(http_exchange(&h, put, put.size() - 20), "204"), "seats, the body in two reads: 204");
+    const BeaconCard* entry = beacon_signal_card(&h.signal, room);
+    check(entry != nullptr && entry->has_seats == 1 && entry->has_card == 0 && entry->seats.players_in == 1 &&
+              entry->seats.spectator_seats == 3 && h.signal.stats.seats_put == 1,
+          "the seats are stored, no card");
+    page = http_exchange(&h, page_get, 0);
+    check(page.find("<p class=\"seats\" id=\"seats\">PLAYERS 1 OF 2 \xc2\xb7 SPECTATORS 0 OF 3</p>") !=
+              std::string::npos,
+          "the page shows the seats line");
+    check(page.find("<meta property=\"og:title\" content=\"A piccolo session\">") != std::string::npos &&
+              page.find("<meta property=\"og:image\" content=\"https://beacon.example/join/noise.png\">") !=
+                  std::string::npos &&
+              page.find("<meta property=\"og:image:width\" content=\"480\">") != std::string::npos &&
+              page.find("Join this game on piccolo") != std::string::npos,
+          "seats but no card: the plain page, og tags as without a card");
+    check(status_is(http_exchange(&h, http_get("GET", std::string("/join/") + room + "/card.png"), 0), "404"),
+          "seats but no card: card.png is 404");
+
+    // A card keeps the seats; seats keep the card.
+    std::string png = fake_png(640, 480, 2000);
+    check(status_is(http_exchange(&h, card_put(room, key, "Zelda", png), 0), "204"), "then the card: 204");
+    entry = beacon_signal_card(&h.signal, room);
+    check(entry != nullptr && entry->has_card == 1 && entry->has_seats == 1 && entry->seats.players_in == 1 &&
+              strcmp(entry->title, "Zelda") == 0 && h.signal.stats.cards == 1,
+          "the card upload kept the seats");
+    check(status_is(http_exchange(&h, seats_put(room, key, 2, 2, 1, 3), 0), "204"), "new seats: 204");
+    entry = beacon_signal_card(&h.signal, room);
+    check(entry != nullptr && entry->png_size == png.size() && strcmp(entry->title, "Zelda") == 0 &&
+              entry->seats.players_in == 2,
+          "the seats upload kept the card");
+    page = http_exchange(&h, page_get, 0);
+    check(page.find("<meta property=\"og:title\" content=\"Zelda\">") != std::string::npos &&
+              page.find(">PLAYERS 2 OF 2 \xc2\xb7 SPECTATORS 1 OF 3</p>") != std::string::npos &&
+              page.find("data-state=\"live\"") != std::string::npos,
+          "the card and the seats on the page");
+
+    // Every seat taken: FULL, and the page offers no joining.
+    check(status_is(http_exchange(&h, seats_put(room, key, 2, 2, 3, 3), 0), "204"), "full seats: 204");
+    page = http_exchange(&h, page_get, 0);
+    check(page.find(">PLAYERS 2 OF 2 \xc2\xb7 SPECTATORS 3 OF 3 \xc2\xb7 FULL</p>") != std::string::npos &&
+              page.find("data-state=\"full\"") != std::string::npos,
+          "full: the counts and FULL, state full (the script offers no joining)");
+
+    // The rate: burst 10 per room (3 taken so far), then 30 a minute.
+    for (uint32_t i = 0; i < 7; i++)
+    {
+        check(status_is(http_exchange(&h, seats_put(room, key, 1, 2, 0, 3), 0), "204"), "seats within the burst");
+    }
+    check(status_is(http_exchange(&h, seats_put(room, key, 1, 2, 0, 0), 0), "429"), "the 11th at once: 429");
+    check(beacon_signal_card(&h.signal, room)->seats.spectator_seats == 3, "a refused put changes nothing");
+    h.now += 2000;   // 30 a minute: one more token every 2 s
+    check(status_is(http_exchange(&h, seats_put(room, key, 1, 2, 0, 0), 0), "204"), "2 s later: one more");
+    check(status_is(http_exchange(&h, seats_put(room, key, 1, 2, 0, 0), 0), "429"), "and only one");
+    page = http_exchange(&h, page_get, 0);
+    check(page.find(">PLAYERS 1 OF 2</p>") != std::string::npos, "no spectator seats: players only");
+
+    // The host goes: no seats line (the room ended), then the entry goes.
+    close(host);
+    pump_a_while(&h);
+    beacon_signal_tick(&h.signal, h.now);
+    check(beacon_signal_card(&h.signal, room) != nullptr, "the entry waits for the host's reconnect");
+    page = http_exchange(&h, page_get, 0);
+    check(page.find("Game offline") != std::string::npos && page.find("data-state=\"ended\"") != std::string::npos &&
+              page.find("<p class=\"seats\" id=\"seats\"></p>") != std::string::npos,
+          "the room ended: no seats line");
+    h.now += BEACON_CARD_ORPHAN_MS + 1000;
+    beacon_signal_tick(&h.signal, h.now);
+    check(beacon_signal_card(&h.signal, room) == nullptr && h.signal.stats.cards == 0, "then the seats are forgotten");
+    harness_close(&h);
+}
+
 int main()
 {
     test_websocket_basics();
     test_http_cards();
+    test_http_seats();
     test_rooms();
     test_guest_rooms();
     test_guest_rate();

@@ -1039,6 +1039,54 @@ static uint32_t slot_take(std::vector<uint8_t>* used)
     return BEACON_SIGNAL_NONE;
 }
 
+// Where an upload's body goes: a card's to its upload slot; a seats upload
+// (36 bytes) to the connection's own receive buffer, so the hosts' frequent
+// seats never wait for one of the few upload slots.
+static uint8_t* upload_buffer(BeaconSignal* signal, BeaconConnection* connection)
+{
+    if (connection->upload_slot == BEACON_SIGNAL_NONE)
+    {
+        return connection->receive;
+    }
+    return signal->upload_data.data() + static_cast<size_t>(connection->upload_slot) * BEACON_CARD_MAX_UPLOAD;
+}
+
+// The card entry of `room`, made (empty) if there's none. NONE when the table
+// is full.
+static uint32_t card_entry_take(BeaconSignal* signal, const char* room, const BeaconId* meeting, uint64_t now_ms)
+{
+    uint32_t card_index = card_find(signal, room);
+    if (card_index != BEACON_SIGNAL_NONE)
+    {
+        return card_index;
+    }
+    for (uint32_t i = 0; i < signal->cards.size(); i++)
+    {
+        if (signal->cards[i].used == 0)
+        {
+            card_index = i;
+            break;
+        }
+    }
+    if (card_index == BEACON_SIGNAL_NONE)
+    {
+        return BEACON_SIGNAL_NONE;
+    }
+    BeaconCard* fresh = &signal->cards[card_index];
+    uint32_t generation = fresh->generation;
+    *fresh = BeaconCard{};
+    fresh->generation = generation;
+    fresh->used = 1;
+    memcpy(fresh->room, room, sizeof(fresh->room));
+    fresh->meeting = *meeting;
+    fresh->puts_last_ms = now_ms;
+    fresh->put_tokens_milli = static_cast<uint64_t>(BEACON_CARD_PUTS_PER_MINUTE) * MILLI * 60;
+    fresh->seats_last_ms = now_ms;
+    fresh->seats_tokens_milli = static_cast<uint64_t>(BEACON_SEATS_PUT_BURST) * MILLI * 60;
+    signal->stats.cards++;
+    return card_index;
+}
+
 // A whole response with no body (or a short text one), then the connection closes.
 static void http_answer(BeaconSignal* signal, BeaconConnection* connection, uint32_t status, uint64_t now_ms)
 {
@@ -1105,7 +1153,8 @@ static void http_page(BeaconSignal* signal, uint32_t index, const BeaconHttpRequ
     char description[256];
     snprintf(description, sizeof(description), "%s",
              "Join this game on piccolo: watch it, and play when a seat is free.");
-    if (card != BEACON_SIGNAL_NONE)
+    // An entry with only seats shows the plain page (no title, no picture).
+    if (card != BEACON_SIGNAL_NONE && signal->cards[card].has_card != 0)
     {
         const BeaconCard* found = &signal->cards[card];
         shown.title = found->title;
@@ -1120,11 +1169,21 @@ static void http_page(BeaconSignal* signal, uint32_t index, const BeaconHttpRequ
     }
     // The host gone (the session ended, the game closed, or NEW made another
     // link): say so, whatever card is still kept for a minute (Andrés).
+    // How many are in, numbers only (hosts that don't send seats: no line).
+    char seats[64] = "";
+    if (card != BEACON_SIGNAL_NONE && signal->cards[card].has_seats != 0)
+    {
+        beacon_seats_line(&signal->cards[card].seats, seats, sizeof(seats));
+        shown.full = beacon_seats_full(&signal->cards[card].seats);
+    }
+    shown.seats = seats;
     BeaconId meeting;
     beacon_guest_meeting_id(connection->route.room, &meeting);
     if (!beacon_signal_guest_room_live(signal, &meeting))
     {
         shown.ended = true;
+        shown.full = false;
+        shown.seats = "";
         shown.title = "Game offline";
         snprintf(description, sizeof(description), "%s",
                  "This piccolo session ended, or the link is no longer valid. Ask the host for a new one.");
@@ -1197,12 +1256,63 @@ static void http_noise(BeaconSignal* signal, uint32_t index, const BeaconHttpReq
     connection->receive_used = 0;
 }
 
+// A whole seats body is in: check it, put the seats, answer. The card (if
+// any) is kept as it is.
+static void http_seats_done(BeaconSignal* signal, uint32_t index, uint64_t now_ms)
+{
+    BeaconConnection* connection = &signal->connections[index];
+    BeaconSeatsUpload upload;
+    bool parsed = beacon_seats_parse_upload(upload_buffer(signal, connection), connection->upload_size, &upload);
+    release_http(signal, connection);
+    if (!parsed)
+    {
+        http_answer(signal, connection, 400, now_ms);
+        return;
+    }
+    char room[BEACON_GUEST_ROOM_SIZE + 1];
+    beacon_guest_room_from_card_key(upload.card_key, room);
+    if (memcmp(room, connection->route.room, BEACON_GUEST_ROOM_SIZE) != 0)
+    {
+        http_answer(signal, connection, 403, now_ms);
+        return;
+    }
+    BeaconId meeting;
+    beacon_guest_meeting_id(room, &meeting);
+    if (!beacon_signal_guest_room_live(signal, &meeting))
+    {
+        http_answer(signal, connection, 404, now_ms);
+        return;
+    }
+    uint32_t card_index = card_entry_take(signal, room, &meeting, now_ms);
+    if (card_index == BEACON_SIGNAL_NONE)
+    {
+        http_answer(signal, connection, 503, now_ms);
+        return;
+    }
+    BeaconCard* card = &signal->cards[card_index];
+    if (!bucket_take_per_minute(&card->seats_tokens_milli, &card->seats_last_ms, now_ms, BEACON_SEATS_PUTS_PER_MINUTE,
+                                BEACON_SEATS_PUT_BURST))
+    {
+        http_answer(signal, connection, 429, now_ms);
+        return;
+    }
+    card->seats = upload.seats;
+    card->has_seats = 1;
+    card->orphan_since_ms = 0;
+    signal->stats.seats_put++;
+    http_answer(signal, connection, 204, now_ms);
+}
+
 // The whole upload body is in: check it, put the card, answer.
 static void http_upload_done(BeaconSignal* signal, uint32_t index, uint64_t now_ms)
 {
     BeaconConnection* connection = &signal->connections[index];
-    const uint8_t* body =
-        signal->upload_data.data() + static_cast<size_t>(connection->upload_slot) * BEACON_CARD_MAX_UPLOAD;
+    if (connection->route.kind == BeaconJoinKind::SEATS_PUT)
+    {
+        http_seats_done(signal, index, now_ms);
+        return;
+    }
+    const uint8_t* body = upload_buffer(signal, connection);
     BeaconCardUpload upload;
     if (!beacon_card_parse_upload(body, connection->upload_size, &upload))
     {
@@ -1226,33 +1336,12 @@ static void http_upload_done(BeaconSignal* signal, uint32_t index, uint64_t now_
         http_answer(signal, connection, 404, now_ms);
         return;
     }
-    uint32_t card_index = card_find(signal, room);
+    uint32_t card_index = card_entry_take(signal, room, &meeting, now_ms);
     if (card_index == BEACON_SIGNAL_NONE)
     {
-        for (uint32_t i = 0; i < signal->cards.size(); i++)
-        {
-            if (signal->cards[i].used == 0)
-            {
-                card_index = i;
-                break;
-            }
-        }
-        if (card_index == BEACON_SIGNAL_NONE)
-        {
-            release_http(signal, connection);
-            http_answer(signal, connection, 503, now_ms);
-            return;
-        }
-        BeaconCard* fresh = &signal->cards[card_index];
-        uint32_t generation = fresh->generation;
-        *fresh = BeaconCard{};
-        fresh->generation = generation;
-        fresh->used = 1;
-        memcpy(fresh->room, room, sizeof(fresh->room));
-        fresh->meeting = meeting;
-        fresh->puts_last_ms = now_ms;
-        fresh->put_tokens_milli = static_cast<uint64_t>(BEACON_CARD_PUTS_PER_MINUTE) * MILLI * 60;
-        signal->stats.cards++;
+        release_http(signal, connection);
+        http_answer(signal, connection, 503, now_ms);
+        return;
     }
     BeaconCard* card = &signal->cards[card_index];
     if (!bucket_take_per_minute(&card->put_tokens_milli, &card->puts_last_ms, now_ms, BEACON_CARD_PUTS_PER_MINUTE,
@@ -1271,6 +1360,7 @@ static void http_upload_done(BeaconSignal* signal, uint32_t index, uint64_t now_
     card->width = upload.width;
     card->height = upload.height;
     memcpy(card->title, upload.title, sizeof(card->title));
+    card->has_card = 1;   // the seats, if any, stay as they are
     card->generation++;
     card->orphan_since_ms = 0;
     signal->stats.cards_put++;
@@ -1285,8 +1375,9 @@ static void http_upload_take(BeaconSignal* signal, uint32_t index, const uint8_t
     BeaconConnection* connection = &signal->connections[index];
     size_t want = connection->upload_size - connection->upload_used;
     size_t take = size < want ? size : want;
-    uint8_t* slot = signal->upload_data.data() + static_cast<size_t>(connection->upload_slot) * BEACON_CARD_MAX_UPLOAD;
-    memcpy(slot + connection->upload_used, data, take);
+    uint8_t* slot = upload_buffer(signal, connection);
+    // memmove: a seats body's first bytes come from the same receive buffer.
+    memmove(slot + connection->upload_used, data, take);
     connection->upload_used += static_cast<uint32_t>(take);
     if (connection->upload_used == connection->upload_size)
     {
@@ -1305,14 +1396,15 @@ static void http_request(BeaconSignal* signal, uint32_t index, const BeaconHttpR
         return;
     }
     bool post = request->method == BeaconHttpMethod::POST;
-    if (connection->route.kind == BeaconJoinKind::CARD_PUT)
+    bool seats = connection->route.kind == BeaconJoinKind::SEATS_PUT;
+    if (connection->route.kind == BeaconJoinKind::CARD_PUT || seats)
     {
         if (!post)
         {
             http_answer(signal, connection, 404, now_ms);
             return;
         }
-        if (!request->has_content_length)
+        if (!request->has_content_length || (seats && request->content_length != BEACON_SEATS_UPLOAD_SIZE))
         {
             http_answer(signal, connection, 400, now_ms);
             return;
@@ -1330,11 +1422,17 @@ static void http_request(BeaconSignal* signal, uint32_t index, const BeaconHttpR
             http_answer(signal, connection, 404, now_ms);
             return;
         }
-        uint32_t slot = slot_take(&signal->upload_used);
-        if (slot == BEACON_SIGNAL_NONE)
+        // A card's body goes to an upload slot; a seats body to the
+        // receive buffer (upload_buffer).
+        uint32_t slot = BEACON_SIGNAL_NONE;
+        if (!seats)
         {
-            http_answer(signal, connection, 503, now_ms);
-            return;
+            slot = slot_take(&signal->upload_used);
+            if (slot == BEACON_SIGNAL_NONE)
+            {
+                http_answer(signal, connection, 503, now_ms);
+                return;
+            }
         }
         connection->upload_slot = slot;
         connection->upload_size = static_cast<uint32_t>(request->content_length);
@@ -1522,8 +1620,7 @@ static void connection_read(BeaconSignal* signal, uint32_t index, uint64_t now_m
     }
     if (connection->state == BeaconConnectionState::HTTP_BODY)
     {
-        uint8_t* slot =
-            signal->upload_data.data() + static_cast<size_t>(connection->upload_slot) * BEACON_CARD_MAX_UPLOAD;
+        uint8_t* slot = upload_buffer(signal, connection);
         size_t want = connection->upload_size - connection->upload_used;
         ssize_t body = recv(connection->fd, slot + connection->upload_used, want, MSG_DONTWAIT);
         if (body < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
