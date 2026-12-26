@@ -1,3 +1,18 @@
+<!-- Visit counts (Umami, cookieless, stack piccolo-umami): only on the live sites,
+     never on the pages that read a pairing or join link. -->
+<script>
+(function () {
+  var host = location.hostname;
+  if (host !== "get-piccolo.app" && !/\.get-piccolo\.app$/.test(host)) return;
+  if (/^\/(pair|join)(\/|$)/.test(location.pathname)) return;
+  var script = document.createElement("script");
+  script.defer = true;
+  script.src = "https://get-piccolo.app/u/script.js";
+  script.setAttribute("data-website-id", "0de902fa-a917-47bd-a8df-c0f36bfa52d2");
+  script.setAttribute("data-host-url", "https://get-piccolo.app/u");
+  document.head.appendChild(script);
+})();
+</script>
 <header class="sites-bar">
   <div class="wrap sites-bar-row">
     <a class="sites-brand" href="https://get-piccolo.app/"><svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="12" fill="#1A2840"/><rect x="8" y="26" width="24" height="10" fill="#E0E6F0"/><rect x="15" y="19" width="10" height="24" fill="#E0E6F0"/><circle cx="43" cy="38" r="7" fill="#FFC93C"/><circle cx="53" cy="26" r="7" fill="#E0E6F0"/></svg> piccolo</a>
@@ -11,6 +26,7 @@
       <nav class="sites-nav" aria-label="piccolo's sites">
         <a data-site="blog" href="https://get-piccolo.app/blog/">Blog</a>
         <a data-site="play" href="https://get-piccolo.app/play/">Play</a>
+        <a data-site="docs" href="https://get-piccolo.app/docs/">Docs</a>
         <a data-site="releases" href="https://releases.get-piccolo.app/">Downloads</a>
         <a data-site="status" href="https://beacon.get-piccolo.app/status/">Beacon</a>
       </nav>

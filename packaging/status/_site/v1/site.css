@@ -96,7 +96,7 @@ h2 { font-size: 34px; margin: 0 0 24px; }
 }
 
 /* ---- The sites bar: the same markup on every site (sites-header.html).
-   <body data-site="home|play|blog|cores|releases|status"> lights its entry and
+   <body data-site="home|play|blog|docs|cores|releases|status"> lights its entry and
    names the site next to the brand. ---- */
 .sites-bar { background: var(--band); border-bottom: 2px solid var(--shadow); }
 .sites-bar-row { display: flex; align-items: center; gap: 8px 20px; flex-wrap: wrap; min-height: 56px; }
@@ -108,6 +108,7 @@ h2 { font-size: 34px; margin: 0 0 24px; }
 .sites-brand::after { font: 400 14px/1 var(--font-text); color: var(--muted); letter-spacing: 0; }
 body[data-site="play"] .sites-brand::after { content: "/ play"; }
 body[data-site="blog"] .sites-brand::after { content: "/ blog"; }
+body[data-site="docs"] .sites-brand::after { content: "/ docs"; }
 body[data-site="cores"] .sites-brand::after { content: "/ cores"; }
 body[data-site="releases"] .sites-brand::after { content: "/ downloads"; }
 body[data-site="status"] .sites-brand::after { content: "/ status"; }
@@ -120,6 +121,7 @@ body[data-site="status"] .sites-brand::after { content: "/ status"; }
 body[data-site="home"] .sites-nav a[data-site="home"],
 body[data-site="play"] .sites-nav a[data-site="play"],
 body[data-site="blog"] .sites-nav a[data-site="blog"],
+body[data-site="docs"] .sites-nav a[data-site="docs"],
 body[data-site="cores"] .sites-nav a[data-site="cores"],
 body[data-site="releases"] .sites-nav a[data-site="releases"],
 body[data-site="status"] .sites-nav a[data-site="status"] {
