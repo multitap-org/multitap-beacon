@@ -1,0 +1,76 @@
+# Builds everything with warnings as errors and runs every test: with GCC on
+# amd64 and arm64, with ASan + UBSan, and with Clang and its libFuzzer
+# targets. main is covered too: a push there deploys (image.yml).
+name: tests
+
+on:
+  push:
+    branches: [main, dev, "feature-*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: GCC, amd64
+            runner: ubuntu-24.04
+            cxx: g++
+            cc: gcc
+            options: -DCMAKE_BUILD_TYPE=Release
+          - name: GCC, arm64
+            runner: ubuntu-24.04-arm
+            cxx: g++
+            cc: gcc
+            options: -DCMAKE_BUILD_TYPE=Release
+          - name: ASan + UBSan
+            runner: ubuntu-24.04
+            cxx: g++
+            cc: gcc
+            options: -DCMAKE_BUILD_TYPE=Debug -DMULTITAP_SANITIZE=ON
+          - name: Clang, libFuzzer
+            runner: ubuntu-24.04
+            cxx: clang++
+            cc: clang
+            options: -DCMAKE_BUILD_TYPE=Debug
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
+      - name: Configure
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: cmake -S . -B build -G Ninja -DMULTITAP_WARNINGS_AS_ERRORS=ON ${{ matrix.options }}
+      - name: The libFuzzer targets are there
+        if: matrix.cxx == 'clang++'
+        run: cmake --build build --target help | grep -q beacon_fuzz_rooms:
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure -j 2
+
+  # The image as image.yml builds it, not published.
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - run: docker build -t beacon .
+      - name: It starts, and curl is there for the Discord posts
+        run: |
+          docker run --rm beacon --version
+          docker run --rm --entrypoint curl beacon --version

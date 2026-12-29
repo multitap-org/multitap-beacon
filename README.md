@@ -42,6 +42,14 @@ REMOTE PLAY TOGETHER):
    `#` never reaches beacon. The card is kept in memory only, and deleted a
    minute after the host's session ends.
 
+For netplay with anybody (a host makes its room public):
+
+8. **Public rooms**: a list of the open rooms at `https://<beacon>/netplay/`,
+   which piccolo and piccoletto read too, each with a made-up name ("Lively
+   Lynx"), the game, the core, the free seats and the latency measured from
+   the visitor's own device. With a webhook, each one is also posted on a
+   Discord channel while it's open.
+
 The wire format is in [`PROTOCOL.md`](PROTOCOL.md): every message is a fixed
 size binary struct, nothing is ever read as a length or a string, and a reply
 is never bigger than the request that caused it (so the server can't be used
@@ -57,22 +65,18 @@ bytes for a 20-byte request, as on every STUN server; the rate limits cap it.
   few tiny packets per connection, never a game stream.
 - No accounts, no logins, no device names, no storage on disk. A restart
   forgets everything; hosts re-register within 20 seconds. The one thing a
-  user puts on it is a guest link's card (a game's name and a screenshot),
-  in memory, while that session lasts.
+  user puts on it is a guest link's card (a game's name and a screenshot) or
+  what a public room shows, in memory, while that session lasts. (With
+  `--discord-state`, a small file says which Discord message is which open
+  public room, to delete it later.)
+- A room is public only when its host says so. Its link is then known to
+  everybody, beacon included; private links never reach beacon, and pairing
+  introductions stay anonymous and are never listed.
 - It doesn't log meeting ids or addresses, only counts (packets, registrations,
   introductions, drops).
 - It doesn't authenticate itself (yet): a later version adds a signed
   directory of servers. The peers authenticate each other, so a rogue server
   can at worst fail to introduce them.
-
-## Planned: the netplay lobby
-
-The netplay lobby will live here too, in this server and on its status page:
-a list of the open netplay rooms, so players can find a game to join. piccolo
-has no netplay yet, so there's no design: what a room shows, how long it's
-listed and how joining works are all open. One thing is decided: a room is
-listed only when its host chooses to make it public. Pairing introductions stay
-as they are, anonymous and never listed.
 
 ## Self-hosting in a few minutes
 
@@ -172,7 +176,7 @@ server; use a VPS then.
 on the beacon right now and how many pairings (introductions) it made in the
 last hour, with charts of the last 7 days, 30 days and 12 months below.
 beacon itself doesn't serve this page (its only HTTP is the guest links'
-`/join/`, below): with `--status-file PATH` it writes counts
+`/join/` and the public rooms' `/netplay/`, below): with `--status-file PATH` it writes counts
 (never ids or addresses) every 10 seconds, replacing the file atomically:
 
 ```json
@@ -209,7 +213,8 @@ start, so the page always matches the image. The copy follows get-piccolo.app:
 the Site look workflow compares it with `https://get-piccolo.app/assets/v1/`
 every day and opens a pull request when the site changed (by hand:
 `tools/fetch-site-assets.sh packaging/status/_site/v1` and
-`tools/sync-snippets.sh packaging/status/_site/v1 packaging/status/index.html`).
+`tools/sync-snippets.sh packaging/status/_site/v1 packaging/status/index.html
+packaging/join/index.html packaging/netplay/index.html`).
 
 **systemd + Caddy.** `systemctl edit beacon`:
 
@@ -313,6 +318,38 @@ status page there too (without it the page works, unstyled). Cards' absolute
 URLs use `https://` + the request's Host unless `--public-url` says
 otherwise; `--max-cards N` (default 64, 256 KiB each) caps them.
 
+### Public rooms (`/netplay/`)
+
+The same listener serves the page of the public rooms (`GET /netplay/`,
+compiled in from [`packaging/netplay/index.html`](packaging/netplay/index.html))
+and their list (`GET /netplay/rooms`, binary: PROTOCOL.md, "Public rooms").
+Send `/netplay/` to beacon like `/join/`. The page takes the sites' look from
+`/status/_site/v1/`, opens one WebSocket on `/signal` and uses the STUN server
+on UDP 55430 of the same name, to measure the latency to each host.
+`--max-public-rooms 0` turns public rooms off.
+
+**On Discord.** Give beacon the address of a channel's webhook and it posts
+each room 20 seconds after it opens, and deletes the post a minute after it
+closes. The address is a secret (whoever has it can post in the channel): put
+it in the environment (`BEACON_DISCORD_WEBHOOK`) or in a file only beacon can
+read (`--discord-webhook-file PATH`), never in a command line or a repository.
+beacon never logs it. The links in the posts need `--public-url`; with
+`--discord-state PATH` in a folder that survives a restart, the posts from
+before it are deleted too:
+
+```yaml
+    command: ["--status-file", "/status/status.json", "--public-url", "https://your.host.name",
+              "--discord-state", "/state/discord"]
+    environment:
+      BEACON_DISCORD_WEBHOOK: ${BEACON_DISCORD_WEBHOOK}
+    volumes:
+      - beacon-status:/status
+      - beacon-state:/state        # not /status: that one is served
+```
+
+The requests go out through `curl`, one short-lived process each (the image
+has it; on a system of your own, install it). beacon itself has no TLS code.
+
 ## Ports and firewall
 
 | port | protocol | what |
@@ -322,7 +359,8 @@ otherwise; `--max-cards N` (default 64, 256 KiB each) caps them.
 | 3478 | UDP | optional (`--stun-port 3478`): STUN only, the standard STUN port |
 | 55432 | TCP | WebSocket signaling for browsers, on 127.0.0.1 only: a TLS proxy (Caddy) in front serves it as wss:// |
 
-Nothing else, inbound or outbound. Browsers use `stun:your.host.name:55430`;
+Nothing else inbound. Outbound, only HTTPS to discord.com, and only with a
+Discord webhook. Browsers use `stun:your.host.name:55430`;
 open 3478 only if you want the standard port too. Without the secondary port
 (`--secondary-port 0`) everything still works; clients just can't detect a
 symmetric NAT early.
@@ -343,6 +381,11 @@ symmetric NAT early.
 --max-rooms N             signaling rooms at once (default 65536)
 --max-connections-per-source N
                           signaling connections from one IPv4 address or IPv6 /64 (default 8)
+--max-cards N             guest link cards kept in memory, 256 KiB each, 0 = no cards (default 64)
+--max-public-rooms N      public rooms on the list at once, 0 = no public rooms (default 64, 64 at most)
+--max-public-rooms-per-source N
+                          public rooms from one IPv4 address or IPv6 /64 (default 4)
+--public-url URL          scheme and host for absolute URLs (default: https:// + the request's Host)
 --trusted-proxy IP[/N]    a proxy whose X-Forwarded-For is believed, e.g. a Docker network
                           (172.16.0.0/12); loopback always is; up to 8 times
 --max-entries N           meeting ids kept at once (default 65536)
@@ -356,6 +399,10 @@ symmetric NAT early.
 --stats-interval SECONDS  log counts this often, 0 = never (default 60)
 --status-file PATH        write hosts online and introductions in the last hour to this JSON
                           file every 10 s, for the status page (default: off)
+--discord-webhook-file PATH
+                          a file with a Discord webhook's address (or BEACON_DISCORD_WEBHOOK in the
+                          environment): public rooms are posted there (default: no posts)
+--discord-state PATH      remembers those posts across a restart (default: off)
 --log-level LEVEL         error, warning, info or debug (default info)
 ```
 
@@ -407,12 +454,15 @@ base64 vectors, RFC 6455's accept key, every handshake and frame rule),
 get each other's address; STUN on every socket), `signal` (real TCP sockets:
 handshake, ping, close, protocol errors, rooms, replacement, room and rate
 limits, the per-source limit with X-Forwarded-For, a full pool, timeouts, a
-slow reader),
+slow reader, public rooms and their pings), `http` (requests, routes, cards,
+the link derivations), `discord` (the webhook's address, the posts, Discord's
+answers, whole posts through a stand-in for curl: nothing talks to Discord),
 and the `fuzz_*_replay` tests (each fuzz target on every mutation of valid
 input plus millions of random ones). With Clang and its sanitizer runtime
 (Debian / Ubuntu: `libclang-rt-<version>-dev`) there are also the libFuzzer
-targets `beacon_fuzz_wire`, `beacon_fuzz_stun`, `beacon_fuzz_ws_handshake`
-and `beacon_fuzz_ws_frame`:
+targets `beacon_fuzz_wire`, `beacon_fuzz_rooms`, `beacon_fuzz_stun`,
+`beacon_fuzz_ws_handshake`, `beacon_fuzz_ws_frame`, `beacon_fuzz_http`,
+`beacon_fuzz_discord` and `beacon_fuzz_status`:
 
 ```sh
 CC=clang CXX=clang++ cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=Debug
