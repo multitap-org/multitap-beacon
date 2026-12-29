@@ -79,20 +79,22 @@
       <a class="btn primary" id="web" href="#">Play in the browser</a>
     </div>
     <details class="app" id="app-part" hidden>
-      <summary>Play in piccoletto</summary>
+      <summary id="app-summary">Play in piccoletto</summary>
       <div class="steps">
-        <div class="step"><span class="n">1</span><div class="col"><b>Get piccoletto</b>
+        <div class="step"><span class="n">1</span><div class="col"><b id="get-title">Get piccoletto</b>
           <a class="btn" id="download" href="#" hidden>Download piccoletto</a>
           <p class="fine" id="get-windows" hidden>Download the zip, unpack it, and run piccoletto once. Then close it.
             This lets your browser open piccoletto links. Windows may say it doesn't recognize the app because
             it isn't signed yet. If it does, click <i>More info</i> and then <i>Run anyway</i>.</p>
           <p class="fine" id="get-android" hidden>piccoletto isn't on Google Play yet. Open the downloaded file,
             and allow your browser to install apps when Android asks.</p>
+          <p class="fine" id="get-linux" hidden>Open the downloaded file with your software center to install
+            it. Run piccolo once, then close it. This lets your browser open piccolo links.</p>
           <p class="fine" id="get-none" hidden>piccoletto isn't available for this system yet. It runs on
             Windows and Android for now. You can play in the browser instead.</p>
-          <a class="more" href="https://releases.get-piccolo.app/piccoletto/dev/">Other releases &rsaquo;</a>
+          <a class="more" id="releases" href="https://releases.get-piccolo.app/piccoletto/dev/">Other releases &rsaquo;</a>
         </div></div>
-        <div class="step"><span class="n">2</span><div class="col"><b>Open in piccoletto</b>
+        <div class="step"><span class="n">2</span><div class="col"><b id="open-title">Open in piccoletto</b>
           <a class="btn" id="app" href="#">Open this game in piccoletto</a>
           <p class="fine" id="open-help">Your browser asks if it can open piccoletto. Choose Open. You can also
             tick "always allow" so it doesn't ask again. If nothing happens, piccoletto isn't installed yet,
@@ -102,21 +104,12 @@
         </div></div>
       </div>
     </details>
-    <p>piccoletto is piccolo's companion app. It acts as a remote gamepad and a streaming client. You can
+    <p id="about-netplay" hidden>This is a netplay room. Each player runs the game on their own device,
+      with their own copy of the game and their own save, and the consoles are linked over the network.
+      In the browser, piccolo opens with the host's core and asks for your game.</p>
+    <p id="about">piccoletto is piccolo's companion app. It acts as a remote gamepad and a streaming client. You can
       join and play as long as a seat is free. No sign ups, nothing is logged and nothing is stored once
       the session ends.</p>
-    <p>If it says it couldn't connect, your network and the host's can't reach each other directly.
-      The beacon only introduces you to the host. It never relays the game.</p>
-  </section>
-  <section class="panel join" id="link-ok" hidden>
-    <div class="actions">
-      <a class="btn primary" id="link-web" href="#">Play in the browser</a>
-      <a class="btn" id="link-app" href="#">Open in piccolo</a>
-    </div>
-    <p>This is a netplay room. Each player runs the game on their own device, with their own game and
-      their own save, and the consoles are linked over the network. Have your copy of the game ready.</p>
-    <p>In the browser, piccolo opens with the host's core and asks for your game. Open in piccolo works
-      when piccolo is installed on this device; your browser asks if it can open it.</p>
     <p>If it says it couldn't connect, your network and the host's can't reach each other directly.
       The beacon only introduces you to the host. It never relays the game.</p>
   </section>
@@ -148,6 +141,7 @@
 // reaches a server, this one included). Nothing is sent from here.
 const PICCOLETTO_WEB = "https://get-piccolo.app/play/piccoletto/";
 const PICCOLO_WEB = "https://get-piccolo.app/play/";   // + <core>/ : piccolo with that core
+const PICCOLO_RELEASES = "https://releases.get-piccolo.app/piccolo/dev/";
 const DEFAULT_BEACON = "beacon.get-piccolo.app";
 // The latest piccoletto for each system that has one (sideloaded: not in any
 // store yet). Other systems' builds are one link away, under Other releases.
@@ -171,36 +165,79 @@ function readLink() {
            link: hash[2] !== undefined, core: hash[3] === undefined ? "" : hash[3].toLowerCase() };
 }
 
+// A netplay LINK room (Andrés, 2026-12-28: the same page as piccoletto's):
+// piccolo joins it, piccoletto can't. The same panel, with piccolo's names,
+// downloads and links: in the browser with the host's core, or the installed
+// app. piccolo reads the beacon as it is (letters, digits, '-', '.', ':').
+function showNetplay(link) {
+  const named = link.beacon === "" ? "" : "&b=" + link.beacon;
+  document.getElementById("web").href = PICCOLO_WEB + link.core + "/#join=" + link.room + "." + link.token + named;
+  document.getElementById("about").hidden = true;
+  document.getElementById("about-netplay").hidden = false;
+  document.getElementById("app-summary").textContent = "Play in piccolo";
+  document.getElementById("get-title").textContent = "Get piccolo";
+  document.getElementById("open-title").textContent = "Open in piccolo";
+  document.getElementById("releases").href = PICCOLO_RELEASES;
+  const part = document.getElementById("app-part");
+  const app = document.getElementById("app");
+  const download = document.getElementById("download");
+  // A plain piccolo:// link everywhere: Android's intent filter, Windows'
+  // registry and Linux's .desktop handler open piccolo with it.
+  app.href = "piccolo://join/" + link.room + "#" + link.token + named;
+  app.textContent = "Open this game in piccolo";
+  for (const id of ["get-windows", "get-android", "open-help"]) {
+    const line = document.getElementById(id);
+    line.innerHTML = line.innerHTML.replace(/piccoletto/g, "piccolo");   // the page's own text
+  }
+  const agent = navigator.userAgent;
+  const shown = { windows: false, android: false, linux: false, none: false };
+  part.hidden = /iPhone|iPad|iPod/i.test(agent);   // no piccolo for iOS: the browser only
+  if (/Android/i.test(agent)) {
+    download.href = PICCOLO_RELEASES + "android-arm64-v8a/piccolo-android-arm64-v8a.apk";
+    download.textContent = "Download piccolo for Android (APK)";
+    shown.android = true;
+  } else if (/Windows/i.test(agent)) {
+    download.href = PICCOLO_RELEASES + "windows-x86_64/piccolo-windows-x86_64.zip";
+    download.textContent = "Download piccolo for Windows";
+    shown.windows = true;
+  } else if (/Linux/i.test(agent)) {
+    const arch = /aarch64|arm64/i.test(agent) ? "linux-aarch64" : "linux-x86_64";
+    download.href = PICCOLO_RELEASES + arch + "/piccolo-" + arch + ".flatpak";
+    download.textContent = "Download piccolo for Linux (Flatpak)";
+    shown.linux = true;
+  } else {
+    shown.none = true;
+  }
+  download.hidden = shown.none;
+  document.getElementById("get-windows").hidden = !shown.windows;
+  document.getElementById("get-android").hidden = !shown.android;
+  document.getElementById("get-linux").hidden = !shown.linux;
+  document.getElementById("get-none").hidden = !shown.none;
+  document.getElementById("get-none").textContent =
+    "piccolo isn't available for this system yet. You can play in the browser instead.";
+  document.getElementById("open-help").hidden = shown.none;
+  document.getElementById("open-built").hidden = true;
+}
+
 function show() {
   // Ended, or every seat taken: no way to join from here, only the sentence.
   const state = document.body.dataset.state;
   if (state === "ended" || state === "full") {
     document.getElementById("ok").hidden = true;
-    document.getElementById("link-ok").hidden = true;
     document.getElementById("bad").hidden = true;
     document.getElementById("ended").hidden = state !== "ended";
     document.getElementById("full").hidden = state !== "full";
     return;
   }
   const link = readLink();
-  document.getElementById("ok").hidden = link === null || link.link;
-  document.getElementById("link-ok").hidden = link === null || !link.link;
+  document.getElementById("ok").hidden = link === null;
   document.getElementById("bad").hidden = link !== null;
   if (link === null) {
     return;
   }
   const beacon = link.beacon === "" ? "" : "&b=" + encodeURIComponent(link.beacon);
   if (link.link) {
-    // A netplay LINK room: piccolo joins it (piccoletto can't), in the
-    // browser with the host's core or in the installed app. piccolo reads
-    // the beacon as it is (a host name's letters, digits, '-', '.' and ':').
-    const named = link.beacon === "" ? "" : "&b=" + link.beacon;
-    const web = PICCOLO_WEB + link.core + "/#join=" + link.room + "." + link.token + named;
-    document.getElementById("link-web").href = web;
-    const own = "join/" + link.room + "#" + link.token + named;
-    // A plain piccolo:// link everywhere: Android's intent filter, Windows'
-    // registry and Linux's .desktop handler open piccolo with it.
-    document.getElementById("link-app").href = "piccolo://" + own;
+    showNetplay(link);
     return;
   }
   const web = PICCOLETTO_WEB + "#join=" + link.room + "." + link.token + beacon;
