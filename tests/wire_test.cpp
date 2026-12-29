@@ -615,6 +615,18 @@ static void test_room_info()
     memcpy(again, bytes, sizeof(bytes));
     memset(again + 1, 0, 4);
     check(!beacon_room_info_decode(again, &back), "no seat at all");
+    memcpy(again, bytes, sizeof(bytes));
+    memset(again + 328, 0, 48);
+    check(beacon_room_info_decode(again, &back), "LINK may leave the game id out");
+    again[0] = 0;
+    check(beacon_room_info_decode(again, &back), "and STREAM");
+    again[0] = 2;
+    check(!beacon_room_info_decode(again, &back), "ROLLBACK may not");
+    info.mode = BeaconRoomMode::ROLLBACK;
+    check(beacon_room_info_encode(&info, again) && beacon_room_info_decode(again, &back), "ROLLBACK with a game id");
+    info.game_id[0] = '\0';
+    check(!beacon_room_info_encode(&info, again), "nor does it encode without one");
+    info = sample_info();
     memset(info.title, 'x', 64);
     check(beacon_room_info_encode(&info, bytes) && beacon_room_info_decode(bytes, &back) && strlen(back.title) == 64,
           "a title may fill its field");

@@ -1631,6 +1631,113 @@ static void test_pings()
     harness_close(&h);
 }
 
+// Strangers decide how much a public room's host answers and is sent: it must
+// not cost the host its socket.
+static void test_strangers_and_host()
+{
+    Harness h;
+    BeaconSignalConfig config = {};     // the default rates for everything else
+    config.max_connections_per_source = 32;
+    check(harness_open(&h, &config), "signaling listener opens");
+    BeaconSignalingMessage m;
+    int host = client_open(&h);
+    client_send(&h, host, publish(1, "Doom", 0));
+    check(expect_public(&h, host, BeaconSignalingType::PUBLISHED, 1, &m), "a public room");
+    int visitor = client_open(&h);
+    client_send(&h, visitor, public_join(1, BeaconRole::PING));
+    check(expect_public(&h, visitor, BeaconSignalingType::JOINED, 1, &m), "a ping comes in");
+    int guest = client_open(&h);
+    client_send(&h, guest, public_join(1, BeaconRole::GUEST));
+    check(expect_public(&h, guest, BeaconSignalingType::JOINED, 1, &m) &&
+              expect_public(&h, host, BeaconSignalingType::GUEST_JOINED, 1, &m),
+          "and a guest");
+    const BeaconSignalingType kinds[] = {BeaconSignalingType::PING_SIGNAL, BeaconSignalingType::GUEST_SIGNAL};
+    const int readers[] = {visitor, guest};
+    for (uint32_t kind = 0; kind < 2; kind++)
+    {
+        std::string answer = public_message(1, kinds[kind], BeaconRole::HOST, 0, "candidate");
+        uint64_t dropped = h.signal.stats.signals_dropped;
+        uint32_t heard = 0;
+        // In pieces the reader keeps up with: this is about the rate alone.
+        for (uint32_t i = 0; i < BEACON_ANSWER_BURST + 20; i++)
+        {
+            client_send(&h, host, answer);
+            if (i < BEACON_ANSWER_BURST && expect_public(&h, readers[kind], BeaconSignalingType::SIGNAL, 1, &m))
+            {
+                heard++;
+            }
+        }
+        pump_a_while(&h);
+        check(heard == BEACON_ANSWER_BURST, "a burst of answers arrives");
+        check(client_quiet(&h, readers[kind]) && h.signal.stats.signals_dropped == dropped + 20, "the rest is dropped");
+        client_send(&h, host, client_frame(0x89, "alive"));
+        check(client_read(&h, host, 7) == server_frame(0x8a, "alive"), "and the host's socket stays open");
+    }
+    h.now += 1000;
+    client_send(&h, host, public_message(1, BeaconSignalingType::PING_SIGNAL, BeaconRole::HOST, 0, "later"));
+    check(expect_public(&h, visitor, BeaconSignalingType::SIGNAL, 1, &m), "a second later answers pass again");
+    std::string big = public_message(1, BeaconSignalingType::PING_SIGNAL, BeaconRole::HOST, 0, std::string(4000, 'x'));
+    uint64_t dropped = h.signal.stats.signals_dropped;
+    h.now += 5000;
+    uint32_t heard = 0;
+    for (uint32_t i = 0; i < 40; i++)
+    {
+        client_send(&h, host, big);
+        if (i < 32 && expect_public(&h, visitor, BeaconSignalingType::SIGNAL, 1, &m))
+        {
+            heard++;
+        }
+    }
+    pump_a_while(&h);
+    check(heard == 32 && h.signal.stats.signals_dropped == dropped + 8, "their bytes count too");
+    check(h.signal.stats.rate_limited == 0, "nobody was closed for a rate");
+    close(host);
+    close(visitor);
+    close(guest);
+    harness_close(&h);
+
+    // A host that doesn't read for a while, and visitors that send all they can.
+    config.message_burst = 100000;
+    config.messages_per_second = 100000;
+    config.byte_burst = 100000000;
+    config.bytes_per_second = 100000000;
+    check(harness_open(&h, &config), "signaling listener opens");
+    host = client_connect(&h, 4096);
+    client_send(&h, host, request(""));
+    check(client_read(&h, host, sizeof(RESPONSE) - 1) == RESPONSE, "the host handshakes");
+    client_send(&h, host, publish(1, "Doom", 0));
+    check(expect_public(&h, host, BeaconSignalingType::PUBLISHED, 1, &m), "a public room");
+    int senders[4];
+    for (uint32_t i = 0; i < 4; i++)
+    {
+        senders[i] = client_open(&h);
+        client_send(&h, senders[i], public_join(1, i < 2 ? BeaconRole::PING : BeaconRole::GUEST));
+        check(expect_public(&h, senders[i], BeaconSignalingType::JOINED, 1, &m), "a visitor comes in");
+    }
+    std::string offer = public_message(1, BeaconSignalingType::SIGNAL, BeaconRole::PING, 0, std::string(4000, 'o'));
+    for (uint32_t i = 0; i < 4000 && h.signal.stats.signals_dropped < 50; i++)
+    {
+        client_send(&h, senders[i % 4], offer);
+        pump(&h, 0);
+    }
+    check(h.signal.stats.signals_dropped >= 50, "what the host has no room for is dropped");
+    check(h.signal.stats.slow_readers == 0, "and the host isn't");
+    client_send(&h, host, publish(1, "Doom", 1));
+    bool published = false;
+    std::string raw;
+    for (uint32_t i = 0; i < 8000 && !published && read_message(&h, host, &m, &raw); i++)
+    {
+        published = m.type == BeaconSignalingType::PUBLISHED;
+    }
+    check(published, "it reads on and its room is still there");
+    close(host);
+    for (int sender : senders)
+    {
+        close(sender);
+    }
+    harness_close(&h);
+}
+
 static void test_netplay_page()
 {
     Harness h;
@@ -1665,6 +1772,7 @@ int main()
     test_public_rooms();
     test_public_limits();
     test_pings();
+    test_strangers_and_host();
     test_netplay_page();
     if (g_failures != 0)
     {

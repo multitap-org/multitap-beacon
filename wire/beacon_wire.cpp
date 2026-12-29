@@ -766,6 +766,12 @@ static bool seats_fit(const uint8_t* seats)
            seats[2] <= seats[3] && seats[1] + seats[3] > 0;
 }
 
+// ROLLBACK runs the same game on every device, so the list has to say which.
+static bool has_game_id(const BeaconRoomInfo* info)
+{
+    return info->mode != BeaconRoomMode::ROLLBACK || info->game_id[0] != '\0';
+}
+
 bool beacon_room_info_decode(const uint8_t* data, BeaconRoomInfo* out)
 {
     *out = BeaconRoomInfo{};
@@ -790,7 +796,8 @@ bool beacon_room_info_decode(const uint8_t* data, BeaconRoomInfo* out)
            read_text(data + INFO_CORE_ID, sizeof(out->core_id) - 1, TextKind::CORE_ID, false, out->core_id) &&
            read_text(data + INFO_GAME_ID, sizeof(out->game_id) - 1, TextKind::ASCII, false, out->game_id) &&
            read_text(data + INFO_GROUP, sizeof(out->group) - 1, TextKind::ASCII, false, out->group) &&
-           read_text(data + INFO_PROTOCOL, sizeof(out->protocol) - 1, TextKind::ASCII, false, out->protocol);
+           read_text(data + INFO_PROTOCOL, sizeof(out->protocol) - 1, TextKind::ASCII, false, out->protocol) &&
+           has_game_id(out);
 }
 
 bool beacon_room_info_encode(const BeaconRoomInfo* info, uint8_t* out)
@@ -813,7 +820,8 @@ bool beacon_room_info_encode(const BeaconRoomInfo* info, uint8_t* out)
            write_text(info->core_id, sizeof(info->core_id) - 1, TextKind::CORE_ID, false, out + INFO_CORE_ID) &&
            write_text(info->game_id, sizeof(info->game_id) - 1, TextKind::ASCII, false, out + INFO_GAME_ID) &&
            write_text(info->group, sizeof(info->group) - 1, TextKind::ASCII, false, out + INFO_GROUP) &&
-           write_text(info->protocol, sizeof(info->protocol) - 1, TextKind::ASCII, false, out + INFO_PROTOCOL);
+           write_text(info->protocol, sizeof(info->protocol) - 1, TextKind::ASCII, false, out + INFO_PROTOCOL) &&
+           has_game_id(info);
 }
 
 static constexpr uint8_t LIST_MAGIC[4] = {'M', 'T', 'B', 'R'};

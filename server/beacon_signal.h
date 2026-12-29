@@ -94,6 +94,17 @@ constexpr uint32_t BEACON_PINGS_PER_MINUTE = 30;        // per room
 constexpr uint32_t BEACON_PING_BURST = 10;
 constexpr uint32_t BEACON_PING_JOINS_PER_MINUTE = 60;   // per connection
 constexpr uint32_t BEACON_PING_JOIN_BURST = 16;
+// A host's answers to pings, and to guests, each in a bucket of its own: how
+// many it sends is up to strangers (about 11 for one offer), so what goes over
+// is dropped and the socket lives on.
+constexpr uint32_t BEACON_ANSWERS_PER_SECOND = 40;
+constexpr uint32_t BEACON_ANSWER_BURST = 240;
+constexpr uint32_t BEACON_ANSWER_BYTES_PER_SECOND = 32768;
+constexpr uint32_t BEACON_ANSWER_BYTE_BURST = 131072;
+// What strangers send a public room's host may fill this much of its send
+// buffer; the rest is for beacon's own messages and its private rooms.
+constexpr size_t BEACON_STRANGERS_SEND_SIZE = BEACON_SIGNAL_SEND_SIZE / 2;
+static_assert(BEACON_STRANGERS_SEND_SIZE >= BEACON_WS_MAX_SERVER_HEADER + BEACON_WS_MAX_PAYLOAD, "one message");
 
 // An address range: `prefix` bits of `ip` (IPv4 as ::ffff:a.b.c.d, so an
 // IPv4 /n is 96 + n).
@@ -101,6 +112,14 @@ struct BeaconCidr
 {
     uint8_t ip[16] = {};
     uint8_t prefix = 128;
+};
+
+struct BeaconAnswerBuckets
+{
+    uint64_t messages_last_ms = 0;
+    uint64_t message_tokens_milli = 0;
+    uint64_t bytes_last_ms = 0;
+    uint64_t byte_tokens_milli = 0;
 };
 
 struct BeaconSignalConfig
@@ -165,6 +184,8 @@ struct BeaconConnection
     uint64_t ping_join_tokens_milli = 0;
     uint64_t publishes_last_ms = 0;
     uint64_t publish_tokens_milli = 0;
+    BeaconAnswerBuckets ping_answers = {};      // PING_SIGNAL
+    BeaconAnswerBuckets guest_answers = {};     // GUEST_SIGNAL
     uint32_t room_count = 0;
     uint32_t rooms[BEACON_SIGNAL_MAX_ROOMS_PER_CONNECTION] = {};   // room table slots
     uint32_t receive_used = 0;
@@ -275,6 +296,7 @@ struct BeaconSignalStats
     uint64_t publishes_refused = 0;
     uint64_t pings = 0;                 // visitors let in to ping
     uint64_t pings_refused = 0;
+    uint64_t signals_dropped = 0;       // a host's answers over their rate, or strangers' signals it had no room for
     uint32_t open = 0;                  // connections in use now
     uint32_t rooms = 0;                 // rooms in use now
     uint32_t cards = 0;                 // card entries in memory now (a card, seats, or both)

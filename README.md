@@ -424,7 +424,8 @@ All memory is allocated at startup; nothing is allocated per packet.
 Signaling connections have fixed buffers (4.25 KiB in, 8.25 KiB out); one
 whose reader is too slow for what's sent to it is closed, never queued
 without a bound. Per connection: 64 rooms, 20 messages per second (burst 60)
-and 16 KiB per second (burst 64 KiB).
+and 16 KiB per second (burst 64 KiB). A host's answers to guests and pings are
+counted apart, and dropped over their rate.
 
 Measured on an RK3588 (one Cortex-A76 core, Release build): the logic alone
 handles about 370,000 BIND, 255,000 MEET or 75,000 REGISTER (8 ids) packets

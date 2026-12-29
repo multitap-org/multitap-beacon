@@ -139,6 +139,22 @@ static bool bucket_take(uint64_t* tokens_milli, uint64_t* last_ms, uint64_t now_
     return true;
 }
 
+static void answer_buckets_fill(BeaconAnswerBuckets* buckets, uint64_t now_ms)
+{
+    buckets->messages_last_ms = now_ms;
+    buckets->message_tokens_milli = static_cast<uint64_t>(BEACON_ANSWER_BURST) * MILLI;
+    buckets->bytes_last_ms = now_ms;
+    buckets->byte_tokens_milli = static_cast<uint64_t>(BEACON_ANSWER_BYTE_BURST) * MILLI;
+}
+
+static bool answer_buckets_take(BeaconAnswerBuckets* buckets, uint64_t now_ms, uint64_t size)
+{
+    return bucket_take(&buckets->message_tokens_milli, &buckets->messages_last_ms, now_ms, BEACON_ANSWERS_PER_SECOND,
+                       BEACON_ANSWER_BURST, 1) &&
+           bucket_take(&buckets->byte_tokens_milli, &buckets->bytes_last_ms, now_ms, BEACON_ANSWER_BYTES_PER_SECOND,
+                       BEACON_ANSWER_BYTE_BURST, size);
+}
+
 // ---------------------------------------------------------------------------
 // Connections: buffers and epoll
 // ---------------------------------------------------------------------------
@@ -190,6 +206,25 @@ static bool queue_frame(BeaconConnection* connection, BeaconWsOpcode opcode, con
     queue_bytes(connection, header, header_size);
     queue_bytes(connection, payload, size);
     return true;
+}
+
+// Whether `target` (OPEN), a public room's host, can take `size` more bytes
+// from strangers. Sends what's waiting first if it can't: several of them may
+// write in one round of the loop. An error is left for the connection's own
+// event to find.
+static bool room_for_strangers(BeaconConnection* target, size_t size)
+{
+    if (target->send_used + size > BEACON_STRANGERS_SEND_SIZE)
+    {
+        ssize_t sent = send(target->fd, target->send, target->send_used, MSG_DONTWAIT | MSG_NOSIGNAL);
+        if (sent > 0)
+        {
+            size_t gone = static_cast<size_t>(sent);
+            memmove(target->send, target->send + gone, target->send_used - gone);
+            target->send_used -= static_cast<uint32_t>(gone);
+        }
+    }
+    return target->send_used + size <= BEACON_STRANGERS_SEND_SIZE;
 }
 
 // A connection that can't take what it's sent (it isn't reading): it's
@@ -996,6 +1031,15 @@ static void handle_guest_signal_up(BeaconSignal* signal, uint32_t index, uint32_
         // Too big to carry the index: the guest's own limit (PROTOCOL.md).
         signal->stats.protocol_errors++;
         start_closing(signal, index, BEACON_WS_CLOSE_TOO_BIG, now_ms);
+        return;
+    }
+    if (room->public_room != BEACON_SIGNAL_NONE &&
+        !room_for_strangers(&signal->connections[host],
+                            BEACON_WS_MAX_SERVER_HEADER + BEACON_SIGNALING_GUEST_SIGNAL_HEADER + message->blob_size))
+    {
+        // Anybody can come into a public room, so nothing they send may get
+        // its host closed as a slow reader: it's lost instead.
+        signal->stats.signals_dropped++;
         return;
     }
     BeaconSignalingMessage up;
@@ -2076,7 +2120,28 @@ static void finish_handshake(BeaconSignal* signal, uint32_t index, const BeaconW
     connection->ping_join_tokens_milli = static_cast<uint64_t>(BEACON_PING_JOIN_BURST) * MILLI * 60;
     connection->publishes_last_ms = now_ms;
     connection->publish_tokens_milli = static_cast<uint64_t>(BEACON_PUBLISH_BURST) * MILLI * 60;
+    answer_buckets_fill(&connection->ping_answers, now_ms);
+    answer_buckets_fill(&connection->guest_answers, now_ms);
     connection->room_count = 0;
+}
+
+// The buckets for a host's answers, or nullptr for any other message.
+static BeaconAnswerBuckets* answer_buckets_of(BeaconConnection* connection, const BeaconWsFrame* frame,
+                                              const uint8_t* payload)
+{
+    if (frame->opcode != BeaconWsOpcode::BINARY || frame->payload_size <= BEACON_SIGNALING_TYPE_OFFSET)
+    {
+        return nullptr;
+    }
+    switch (static_cast<BeaconSignalingType>(payload[BEACON_SIGNALING_TYPE_OFFSET]))
+    {
+        case BeaconSignalingType::PING_SIGNAL:
+            return &connection->ping_answers;
+        case BeaconSignalingType::GUEST_SIGNAL:
+            return &connection->guest_answers;
+        default:
+            return nullptr;
+    }
 }
 
 // Parses what the receive buffer holds. Returns false if the connection was
@@ -2132,7 +2197,16 @@ static bool connection_process(BeaconSignal* signal, uint32_t index, uint64_t no
         const uint8_t* payload = connection->receive + consumed + frame.payload_offset;
         consumed += frame.size;
         connection->last_frame_ms = now_ms;
-        if (frame.opcode == BeaconWsOpcode::BINARY || frame.opcode == BeaconWsOpcode::PING)
+        BeaconAnswerBuckets* answers = answer_buckets_of(connection, &frame, payload);
+        if (answers != nullptr)
+        {
+            if (!answer_buckets_take(answers, now_ms, frame.payload_size))
+            {
+                signal->stats.signals_dropped++;
+                continue;
+            }
+        }
+        else if (frame.opcode == BeaconWsOpcode::BINARY || frame.opcode == BeaconWsOpcode::PING)
         {
             bool allowed = bucket_take(&connection->message_tokens_milli, &connection->messages_last_ms, now_ms,
                                        signal->config.messages_per_second, signal->config.message_burst, 1) &&

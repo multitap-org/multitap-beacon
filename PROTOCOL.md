@@ -216,7 +216,8 @@ guests in one room:
 - A guest's **SIGNAL** reaches the host as **GUEST_SIGNAL** with the guest's index; the host's
   GUEST_SIGNAL reaches that guest as SIGNAL. A guest's blob is at most 4092 bytes (it must fit
   with the index): a larger one closes the guest's socket (1009). A GUEST_SIGNAL to an index
-  nobody holds gets the host a GUEST_LEFT. The host's plain SIGNAL in a guest room gets
+  nobody holds gets the host a GUEST_LEFT. The host's GUEST_SIGNALs have a rate of their own, the
+  same as its PING_SIGNALs ("Ping" below), and are dropped over it. The host's plain SIGNAL in a guest room gets
   NOT_FOUND.
 - A guest leaving (LEAVE or its socket closing): GUEST_LEFT to the host. The host leaving ends
   the room: every guest gets LEFT.
@@ -328,7 +329,7 @@ every 20 s, and at once when what the room shows changes (somebody joins or leav
 | offset | field | size | |
 |---|---|---|---|
 | 0 | mode | 1 | 0 STREAM (guests join with piccoletto), 1 LINK, 2 ROLLBACK (guests join with piccolo) |
-| 1 | players in, player seats, spectators in, spectator seats | 4 | the rules of the seats upload (each 0-16, no more in than seats, at least one seat) |
+| 1 | players in, player seats, spectators in, spectator seats | 4 | guests only, in every mode: the host is in none of them (LINK with 4 consoles has 3 player seats). The rules of the seats upload (each 0-16, no more in than seats, at least one seat) |
 | 5 | zero | 3 | |
 | 8 | title | 64 | the game's title, UTF-8, not empty |
 | 72 | system | 32 | what the game runs on ("Nintendo DS"), UTF-8, may be empty |
@@ -336,14 +337,14 @@ every 20 s, and at once when what the room shows changes (somebody joins or leav
 | 168 | core version | 64 | library_version, UTF-8, may be empty |
 | 232 | core build | 64 | the build id, lowercase hex digits, empty = unknown |
 | 296 | core id | 32 | the core's file name without `_libretro` (a-z, 0-9, `_`, `-`), may be empty: `/play/<core id>/` |
-| 328 | game id | 48 | which game exactly, printable ASCII (ROLLBACK: CRC-32 and size, "crc32:89abcdef-1048576"; LINK also "serial:NTR-ADAE"), may be empty |
-| 376 | group | 32 | LINK between different games: the compatibility group from the core's `netplay.cfg`, printable ASCII; empty = the same game only |
+| 328 | game id | 48 | which game exactly, printable ASCII (ROLLBACK: CRC-32 and size, "crc32:89abcdef-1048576"; LINK also "serial:NTR-ADAE"). ROLLBACK needs one; LINK and STREAM may leave it empty |
+| 376 | group | 32 | LINK between different games: the compatibility group from the core's `netplay.cfg`, printable ASCII. A game belongs to one group at most; empty = the same game only |
 | 408 | protocol | 32 | what both cores must agree on, printable ASCII; empty = the core version. LINK: netpacket's `protocol_version`; ROLLBACK: `rollback/<NET_ROLLBACK_VERSION>` |
 | 440 | host check | 32 | below; opaque to beacon |
 | 472 | extra | 32 | zero for now. beacon passes it along unread, so a later piccolo can use it without a new beacon |
 
 - **Text rules.** Broken UTF-8, a control character, a byte after the padding starts, or a value outside its
-  field's alphabet isn't a PUBLISH at all (1002). What well-formed text may not say gets REFUSED 8: characters
+  field's alphabet isn't a PUBLISH at all (1002), and neither is ROLLBACK without a game id. What well-formed text may not say gets REFUSED 8: characters
   nobody sees or that turn the text around (zero width, bidirectional controls, private use, blanks other than
   the space and the ideographic space),
   more than two combining marks in a row, a space at either end, `://`, `www.`, and a word with a dot
@@ -397,6 +398,11 @@ joining.
   closes it after the fifth or 10 s after the offer, and holds at most 4 at once. The visitor shows the
   median and closes.
 - beacon takes a ping out of the room 10 s after its JOIN (LEFT).
+- An offer costs the host about 11 messages (an answer and its candidates), and strangers decide how many offers
+  come. So its PING_SIGNALs don't count for the socket's rate: they have their own (40 per second, burst 240;
+  32 KiB per second, burst 128 KiB), and what goes over it is dropped. The socket stays open.
+- The same goes for what a public room's guests and pings send its host. When the host isn't reading fast enough,
+  it's dropped, and the host isn't closed as a slow reader for it.
 
 **Discord.** With a webhook address, beacon posts each room 20 s after it opens and deletes the post when the
 room is gone for 60 s. Without one nothing is posted. The address is the operator's secret: it is never
@@ -405,7 +411,8 @@ logged or shown.
 ### Limits
 
 Per socket: 64 rooms; 20 messages per second (burst 60) and 16 KiB per second (burst 64 KiB);
-over a rate, the socket closes (1008). Per source (IPv4 address or IPv6 /64): 8 sockets; more
+over a rate, the socket closes (1008). A host's GUEST_SIGNALs and PING_SIGNALs each have their own
+rate instead (40 per second, burst 240; 32 KiB per second, burst 128 KiB) and are dropped over it. Per source (IPv4 address or IPv6 /64): 8 sockets; more
 get HTTP 429 at the handshake. 1024 sockets and 65536 rooms in total. All are options.
 
 The source is the TCP peer, or, when the peer is a trusted proxy (`--trusted-proxy`; loopback

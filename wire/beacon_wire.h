@@ -106,6 +106,7 @@ uint32_t beacon_encode(const BeaconMessage* message, uint8_t* out, size_t capaci
 // message has left, never a field.
 // ---------------------------------------------------------------------------
 
+constexpr uint32_t BEACON_SIGNALING_TYPE_OFFSET = 5;    // in the header
 constexpr uint32_t BEACON_SIGNALING_MAX_BLOB = 4096;
 constexpr uint32_t BEACON_SIGNALING_SIZE_JOIN = 28;
 constexpr uint32_t BEACON_SIGNALING_SIZE_JOINED = 28;
@@ -224,7 +225,7 @@ enum class BeaconRoomMode : uint8_t
 struct BeaconRoomInfo
 {
     BeaconRoomMode mode = BeaconRoomMode::STREAM;
-    uint8_t players_in = 0;
+    uint8_t players_in = 0;             // guests only, in every mode: the host has no seat
     uint8_t player_seats = 0;
     uint8_t spectators_in = 0;
     uint8_t spectator_seats = 0;
@@ -234,7 +235,7 @@ struct BeaconRoomInfo
     char core_version[64 + 1] = {};
     char core_build[64 + 1] = {};       // lowercase hex digits
     char core_id[32 + 1] = {};          // the core's file name without _libretro
-    char game_id[48 + 1] = {};          // which game exactly ("crc32:89abcdef")
+    char game_id[48 + 1] = {};          // which game exactly ("crc32:89abcdef-1048576"), never empty for ROLLBACK
     char group[32 + 1] = {};            // LINK between different games: the compatibility group
     char protocol[32 + 1] = {};         // what both cores must agree on, "" = the core version
     uint8_t host_check[32] = {};        // tells a guest that it met the listed host

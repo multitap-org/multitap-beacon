@@ -435,8 +435,9 @@ static void log_signal_stats(BeaconSignal* signal, uint32_t seconds)
                s->timeouts, s->slow_readers, s->open, s->rooms);
     beacon_log(BeaconLogLevel::info,
                "public rooms, last %" PRIu32 " s: %" PRIu64 " opened, %" PRIu64 " refused, %" PRIu64 " pings (%" PRIu64
-               " refused); now %" PRIu32 " listed",
-               seconds, s->public_opened, s->publishes_refused, s->pings, s->pings_refused, s->public_rooms);
+               " refused), %" PRIu64 " signals dropped; now %" PRIu32 " listed",
+               seconds, s->public_opened, s->publishes_refused, s->pings, s->pings_refused, s->signals_dropped,
+               s->public_rooms);
     beacon_signal_stats_reset(signal);
 }
 
