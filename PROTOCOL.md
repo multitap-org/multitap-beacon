@@ -157,7 +157,8 @@ There is no relay here either: if ICE fails, the client says "couldn't connect".
 One binary WebSocket message = one message, with the same 8-byte header as UDP (`"MTBC"`,
 version 1, type, two zero bytes) and types from 16 up (they never decode as UDP messages, nor
 the reverse). Room = a meeting id (16 bytes, never zero). Every type has one fixed size except
-SIGNAL, whose blob size is the WebSocket message's size minus 24 (never a field).
+SIGNAL, GUEST_SIGNAL and PING_SIGNAL, whose blob size is what the WebSocket message has left (never a
+field).
 
 | type | name | dir | total | body |
 |---|---|---|---|---|
@@ -168,12 +169,16 @@ SIGNAL, whose blob size is the WebSocket message's size minus 24 (never a field)
 | 20 | LEFT | s->c | 24 | 8 room (16) |
 | 21 | SIGNAL | both | 25-4120 | 8 room (16), 24 blob (1-4096 bytes) |
 | 22 | NOT_FOUND | s->c | 24 | 8 room (16) |
-| 23 | REFUSED | s->c | 28 | 8 room (16), 24 reason (1 = too many rooms on this socket, 2 = room table full, 3 = guests full, 4 = wrong room kind, 5 = guest JOINs too often), 25 zero (3) |
+| 23 | REFUSED | s->c | 28 | 8 room (16), 24 reason (1 = too many rooms on this socket, 2 = room table full, 3 = guests full, 4 = wrong room kind, 5 = too often, 6 = public list full, 7 = too many public rooms from this source, 8 = a text isn't allowed), 25 zero (3) |
 | 24 | GUEST_JOINED | s->c | 28 | 8 room (16), 24 guest (0-7), 25 zero (3) |
 | 25 | GUEST_LEFT | s->c | 28 | 8 room (16), 24 guest (0-7), 25 zero (3) |
 | 26 | GUEST_SIGNAL | both | 29-4120 | 8 room (16), 24 guest (0-7), 25 zero (3), 28 blob (1-4092 bytes) |
+| 27 | PUBLISH | c->s | 560 | 8 room (16), 24 owner key (32), 56 room info (504) |
+| 28 | PUBLISHED | s->c | 56 | 8 room (16), 24 name (32) |
+| 29 | PING_SIGNAL | both | 29-4120 | 8 room (16), 24 ping place (0-3), 25 zero (3), 28 blob (1-4092 bytes) |
 
-JOIN's role is 1 = host, 2 = client, 3 = guest room host, 4 = guest (guest rooms below).
+JOIN's role is 1 = host, 2 = client, 3 = guest room host, 4 = guest (guest rooms below), 5 = ping
+(public rooms below).
 
 - A room holds one host socket and one client socket. **JOIN** puts the socket on its role's
   side and answers JOINED (with whether the other side is there); the other side, if present,
@@ -229,6 +234,8 @@ Besides WebSocket, the same listener answers a few plain HTTP/1.1 requests (no U
 | GET or HEAD `/join/<room>/card.png` | the card's PNG, or 404 |
 | POST `/join/<room>/card` | 204, or 400 / 403 / 404 / 413 / 429 / 503 |
 | POST `/join/<room>/seats` | 204, or 400 / 403 / 404 / 429 / 503 |
+| GET or HEAD `/netplay/` | the page of the public rooms (HTML; "Public rooms" below) |
+| GET or HEAD `/netplay/rooms` | the list of public rooms (binary), or 503 |
 
 - A link is `https://<beacon>/join/<room>#<token>`. The token (26 base32 characters, 130 bits)
   is after the `#`: browsers never send it, so beacon never sees it. From it (BLAKE2b, `||` is
@@ -276,6 +283,123 @@ Besides WebSocket, the same listener answers a few plain HTTP/1.1 requests (no U
   chunked bodies, no body on GET. Uploads and pages take a slot from small pools (4 and 32 by
   default): with none free, 503 (a seats body is small and needs no upload slot). 20 s to send an upload's body, 30 s to read a response.
 
+### Public rooms
+
+A host can make a room public (Andrés, 2026-12-28): beacon lists it, on its page `/netplay/`, for piccolo
+and piccoletto, and on the project's Discord. A public room is a guest room with a link of its own, apart
+from the host's private link, whose token nobody but its guests ever sees. The public link's token is on the
+list, so beacon and everybody else knows it. That is the one exception to "beacon never sees the token".
+
+**The owner key.** Everything a guest link derives from its token (the card key too) is known to every
+visitor of a public room, so none of it proves who the host is. A public link starts one step earlier:
+
+- owner key: 32 random bytes the host makes for this room and gives to beacon only;
+- token = the first 26 lowercase base32 characters of BLAKE2b-256("multitap public room v1" || owner key);
+- card key, room, meeting id and signaling key: from the token, as for every guest link.
+
+beacon derives the meeting id from the owner key again on every PUBLISH, so it keeps no owner on record,
+and a host that comes back after a restart of beacon just publishes again.
+
+**PUBLISH** opens the public room, lists it, and refreshes both. The host sends it instead of JOIN role 3:
+every 20 s, and at once when what the room shows changes (somebody joins or leaves).
+
+- The room must be the owner key's (else the socket is closed, 1008).
+- The first one makes the guest room with this socket as its host, and lists it. Whatever another socket
+  holds under that meeting id is ended first (everybody in it gets LEFT): only the owner key counts.
+- beacon answers PUBLISHED with the room's **name**: two words with the same initial, such as "Lively Lynx",
+  UTF-8 padded with zeros. beacon picks it from its own word lists, starting from the meeting id, and no two
+  listed rooms share one. A host never sends a name, so nobody can put a device's name, or anything else,
+  there.
+- REFUSED changes nothing: 1 or 2 as for JOIN; 5 for more than 30 PUBLISHes a minute per socket (burst 10),
+  or more than 10 rooms opened in 10 minutes by one source; 6 with 64 rooms listed (`--max-public-rooms`,
+  64 at most); 7 with 4 rooms of one source listed (`--max-public-rooms-per-source`); 8 for a text that
+  breaks the text rules below. A refused refresh leaves the room listed as it was.
+- The room leaves the list, and its guests get LEFT, when the host sends LEAVE, when its socket closes (or
+  is idle for 60 s), and 60 s after its last PUBLISH even if the socket lives on. Nothing about it is kept,
+  except for its Discord message, which is deleted 60 s later unless the room comes back.
+- Guests come in as in any guest room (JOIN role 4, SIGNAL / GUEST_SIGNAL, sealed blobs). The host asks its
+  user before it seats one: beacon has no part in that.
+- JOIN role 3 on a public room: REFUSED 4, from any socket. `/join/<room>/card` and `/join/<room>/seats`: 403
+  while the room is public (its seats are in PUBLISH, and a public room has no screenshot: strangers'
+  pictures aren't shown). Its join page shows the listed title and seats.
+
+**Room info** (504 bytes; offsets from its start). Texts are padded with zeros and may fill their field.
+
+| offset | field | size | |
+|---|---|---|---|
+| 0 | mode | 1 | 0 STREAM (guests join with piccoletto), 1 LINK, 2 ROLLBACK (guests join with piccolo) |
+| 1 | players in, player seats, spectators in, spectator seats | 4 | the rules of the seats upload (each 0-16, no more in than seats, at least one seat) |
+| 5 | zero | 3 | |
+| 8 | title | 64 | the game's title, UTF-8, not empty |
+| 72 | system | 32 | what the game runs on ("Nintendo DS"), UTF-8, may be empty |
+| 104 | core name | 64 | library_name, UTF-8, not empty |
+| 168 | core version | 64 | library_version, UTF-8, may be empty |
+| 232 | core build | 64 | the build id, lowercase hex digits, empty = unknown |
+| 296 | core id | 32 | the core's file name without `_libretro` (a-z, 0-9, `_`, `-`), may be empty: `/play/<core id>/` |
+| 328 | game id | 48 | which game exactly, printable ASCII ("crc32:89abcdef", "serial:NTR-ADAE"), may be empty |
+| 376 | group | 32 | LINK between different games: the compatibility group from the core's `netplay.cfg`, printable ASCII; empty = the same game only |
+| 408 | protocol | 32 | what both cores must agree on, printable ASCII; empty = the core version. LINK: netpacket's `protocol_version`; ROLLBACK: whatever its states depend on |
+| 440 | host check | 32 | below; opaque to beacon |
+| 472 | extra | 32 | zero for now. beacon passes it along unread, so a later piccolo can use it without a new beacon |
+
+- **Text rules.** Broken UTF-8, a control character, a byte after the padding starts, or a value outside its
+  field's alphabet isn't a PUBLISH at all (1002). What well-formed text may not say gets REFUSED 8: characters
+  nobody sees or that turn the text around (zero width, bidirectional controls, blanks other than a space),
+  more than two combining marks in a row, a space at either end, `://`, `www.`, and a word with a dot
+  followed by a slash (`example.com/x`). Pages and Discord show texts as plain text whatever they say.
+- **Host check** = BLAKE2b-256("multitap public host v1" || meeting id || the host's static public key, the
+  one it uses in Noise XX). Anyone with the token can answer as the host, so the token's proofs
+  (`guest_welcome`) say nothing here. A guest compares this with the key it met in the handshake and hangs up
+  if it isn't the host's. What's left is trusting beacon's list, and the hash doesn't let the same device be
+  recognized from one room to the next. The meeting id over UDP isn't secret either: somebody else can
+  REGISTER it, and then this check fails and the guest goes on to WebRTC.
+
+**The list** is `GET /netplay/rooms`: the public rooms of the moment, one answer for everybody
+(`application/octet-stream`, `Cache-Control: public, max-age=5`, `Access-Control-Allow-Origin: *`; ask every
+10 s at most). Integers are little-endian.
+
+- Head, 16 bytes: `"MTBR"` (4), version 1 (1), zero (1), record size (2), count (2), zero (6).
+- Then `count` records of `record size` bytes, in no particular order, and nothing else:
+
+| offset | field | size |
+|---|---|---|
+| 0 | room (13 base32 characters) | 13 |
+| 13 | token (26 base32 characters) | 26 |
+| 39 | zero | 1 |
+| 40 | meeting id | 16 |
+| 56 | name | 32 |
+| 88 | open for this many seconds | 4 |
+| 92 | zero | 4 |
+| 96 | room info | 504 |
+
+- The record size is 600 today. A later beacon may append fields: a reader takes any size from 600 to 2048
+  that is a multiple of 4 and ignores what it doesn't know. It takes 256 records at most, and skips a record
+  that breaks a rule (a new mode, say) without dropping the rest. At 64 rooms the answer is 38 KiB.
+- The link of a listed room is the ordinary one, `https://<beacon>/join/<room>#<token>`, with
+  `&m=link&c=<core id>` after it for LINK and ROLLBACK (the guest brings piccolo) when it has a core id.
+
+**Ping.** A list shows the real latency from the visitor's own device to each host, measured over a
+throwaway WebRTC connection. The visitor and the host learn each other's address from it, as they would by
+joining.
+
+- The visitor JOINs with role 5. Only a public room takes it (else NOT_FOUND), it gets JOINED (other side
+  present), and it takes no guest's place: a room has 4 ping places. All taken: REFUSED 3. More than 30 pings
+  a minute in a room (burst 10), or 60 a minute from a socket (burst 16): REFUSED 5.
+- Its SIGNALs (blobs up to 4092 bytes) reach the host as **PING_SIGNAL** with the place; the host's
+  PING_SIGNAL reaches it as SIGNAL, or nobody if the place is empty. The host hears nothing else about it: an
+  offer starts a ping, and a new offer on a place replaces the ping that was there.
+- Blobs aren't sealed (everybody knows the token). They are the clients' usual ones: `d` | `offer` or
+  `answer` | 0 | SDP, and `c` | mid | 0 | candidate.
+- One data channel, negotiated, id 1, unordered, no retransmits. The visitor sends messages of 8 bytes and
+  the host sends each back as it came, 5 at most, and nothing else: no Noise, no guest, no seat. The host
+  closes it after the fifth or 10 s after the offer, and holds at most 4 at once. The visitor shows the
+  median and closes.
+- beacon takes a ping out of the room 10 s after its JOIN (LEFT).
+
+**Discord.** With a webhook address, beacon posts each room 20 s after it opens and deletes the post when the
+room is gone for 60 s. Without one nothing is posted. The address is the operator's secret: it is never
+logged or shown.
+
 ### Limits
 
 Per socket: 64 rooms; 20 messages per second (burst 60) and 16 KiB per second (burst 64 KiB);
@@ -294,12 +418,14 @@ header to the client's address (it ignores what clients send unless told to trus
   handshake (HTTP headers, at most 4 KiB, strict) and frames, SIGNAL's blob (never read:
   its length comes from the frame, capped at 4096), and the guest links' HTTP requests and
   card and seats uploads (fuzzed: request heads, the uploads' fields, the PNG's IHDR; the
-  rest of the PNG is never read, only served back with nosniff).
+  rest of the PNG is never read, only served back with nosniff). PUBLISH and the list are fixed
+  layouts whose texts are checked character by character.
 - The server is not authenticated in v1 (phase 2: signed directory). A spoofed INTRO can at
   most make a peer send PUNCHes (32 bytes, 50 of them) to some address, and only for an id the
   peer has registered or asked for.
 - The server sees which public addresses meet which, and when. It never sees keys, device
-  names or game data. It logs counts only.
+  names or game data. It logs counts only. The exception is a room its host makes public: beacon
+  knows that room's link and what it shows, and tells everybody.
 
 ## Server program (repo multitap-org/multitap-beacon, MIT)
 
@@ -342,3 +468,5 @@ header to the client's address (it ignores what clients send unless told to trus
   the one reply larger than its request (2026-11-20, WebRTC plan step 2).
 - Signaling over WebSocket (types 16-23, rooms with a role byte, end-to-end encrypted blobs),
   2026-11-20, WebRTC plan step 3.
+- Public rooms (types 27-29, role 5, refusals 6-8, `/netplay/`), 2026-12-29. Older clients never get the new
+  types: only a host that publishes is sent PING_SIGNAL.
