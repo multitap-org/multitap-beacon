@@ -29,7 +29,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
         BeaconJoinRoute route;
         bool joins = beacon_http_join_route(request.target, &route);
         BeaconNetplayRoute netplay;
-        if ((joins && strlen(route.room) != BEACON_GUEST_ROOM_SIZE) ||
+        size_t room_size = route.kind == BeaconJoinKind::NOISE ? 0 : BEACON_GUEST_ROOM_SIZE;
+        if ((joins && strlen(route.room) != room_size) ||
             (beacon_http_netplay_route(request.target, &netplay) &&
              (joins || strncmp(request.target, "/netplay", 8) != 0)))
         {

@@ -65,6 +65,7 @@ int main()
                "X-Forwarded-For: 10.0.0.1, 2001:db8::7\r\n\r\n");
     mutate_all("POST /join/7hqelxhbgx2e3/card HTTP/1.1\r\nHost: b\r\nContent-Length: 1234\r\n\r\n");
     mutate_all("GET /netplay/rooms?x=1 HTTP/1.1\r\nHost: b\r\n\r\n");
+    mutate_all("GET /join/noise.png HTTP/1.1\r\n\r\n");
     mutate_all(upload());
     static const char* PIECES[] = {"GET ", "POST ", "HEAD ", "/join/", "/netplay", "/rooms", "7hqelxhbgx2e3", "/card", ".png", " HTTP/1.1",
                                    "\r\n", "Host: x", "Content-Length: 12", "Upgrade: websocket",
