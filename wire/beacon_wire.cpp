@@ -477,6 +477,446 @@ uint32_t beacon_encode(const BeaconMessage* message, uint8_t* out, size_t capaci
 }
 
 // ---------------------------------------------------------------------------
+// Texts
+// ---------------------------------------------------------------------------
+
+size_t beacon_utf8_next(const uint8_t* text, size_t size, uint32_t* code)
+{
+    *code = 0;
+    if (size == 0)
+    {
+        return 0;
+    }
+    uint8_t c = text[0];
+    uint32_t value = 0;
+    size_t length = 0;
+    if (c < 0x80)
+    {
+        *code = c;
+        return 1;
+    }
+    if (c >= 0xc2 && c <= 0xdf)
+    {
+        value = c & 0x1fu;
+        length = 2;
+    }
+    else if (c >= 0xe0 && c <= 0xef)
+    {
+        value = c & 0x0fu;
+        length = 3;
+    }
+    else if (c >= 0xf0 && c <= 0xf4)
+    {
+        value = c & 0x07u;
+        length = 4;
+    }
+    else
+    {
+        return 0;
+    }
+    if (length > size)
+    {
+        return 0;
+    }
+    for (size_t i = 1; i < length; i++)
+    {
+        if ((text[i] & 0xc0u) != 0x80u)
+        {
+            return 0;
+        }
+        value = value << 6 | (text[i] & 0x3fu);
+    }
+    if ((length == 3 && value < 0x800) || (length == 4 && (value < 0x10000 || value > 0x10ffff)) ||
+        (value >= 0xd800 && value <= 0xdfff))
+    {
+        return 0;
+    }
+    *code = value;
+    return length;
+}
+
+bool beacon_text_valid(const uint8_t* text, size_t size)
+{
+    size_t at = 0;
+    while (at < size)
+    {
+        uint32_t code = 0;
+        size_t length = beacon_utf8_next(text + at, size - at, &code);
+        if (length == 0 || code < 0x20 || (code >= 0x7f && code <= 0x9f))
+        {
+            return false;
+        }
+        at += length;
+    }
+    return true;
+}
+
+enum class TextKind : uint8_t
+{
+    UTF8,
+    ASCII,      // printable
+    HEX,        // lowercase digits
+    CORE_ID,    // a-z, 0-9, '_', '-'
+};
+
+static bool text_char_fits(uint8_t c, TextKind kind)
+{
+    bool digit = c >= '0' && c <= '9';
+    switch (kind)
+    {
+        case TextKind::ASCII:
+            return c >= 0x20 && c < 0x7f;
+        case TextKind::HEX:
+            return digit || (c >= 'a' && c <= 'f');
+        case TextKind::CORE_ID:
+            return digit || (c >= 'a' && c <= 'z') || c == '_' || c == '-';
+        default:
+            return true;    // UTF-8 is checked whole (beacon_text_valid)
+    }
+}
+
+static bool text_fits(const uint8_t* text, size_t size, TextKind kind)
+{
+    if (kind == TextKind::UTF8)
+    {
+        return beacon_text_valid(text, size);
+    }
+    for (size_t i = 0; i < size; i++)
+    {
+        if (!text_char_fits(text[i], kind))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+// A text field of `size` bytes, zero after the text, into `out` (size + 1 bytes).
+static bool read_text(const uint8_t* field, size_t size, TextKind kind, bool required, char* out)
+{
+    size_t length = 0;
+    while (length < size && field[length] != 0)
+    {
+        length++;
+    }
+    if ((required && length == 0) || !text_fits(field, length, kind) || !all_zero(field + length, static_cast<uint32_t>(size - length)))
+    {
+        return false;
+    }
+    memcpy(out, field, length);
+    out[length] = '\0';
+    return true;
+}
+
+static bool write_text(const char* text, size_t size, TextKind kind, bool required, uint8_t* field)
+{
+    size_t length = strlen(text);
+    if (length > size || (required && length == 0) ||
+        !text_fits(reinterpret_cast<const uint8_t*>(text), length, kind))
+    {
+        return false;
+    }
+    memset(field, 0, size);
+    memcpy(field, text, length);
+    return true;
+}
+
+struct CodeRange
+{
+    uint32_t first = 0;
+    uint32_t last = 0;
+};
+
+static bool in_ranges(uint32_t code, const CodeRange* ranges, size_t count)
+{
+    for (size_t i = 0; i < count; i++)
+    {
+        if (code >= ranges[i].first && code <= ranges[i].last)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Characters nobody sees, or that change how the rest is drawn: soft hyphen,
+// fillers, zero width, bidirectional controls, blanks other than the space
+// and the ideographic one, variation selectors, private use, tags.
+static bool code_hidden(uint32_t code)
+{
+    static constexpr CodeRange HIDDEN[] = {
+        {0x00a0, 0x00a0},   {0x00ad, 0x00ad},   {0x034f, 0x034f},   {0x061c, 0x061c},   {0x115f, 0x1160},
+        {0x1680, 0x1680},   {0x17b4, 0x17b5},   {0x180b, 0x180f},   {0x2000, 0x200f},   {0x2028, 0x202f},
+        {0x205f, 0x206f},   {0x2800, 0x2800},   {0x3164, 0x3164},   {0xe000, 0xf8ff},   {0xfdd0, 0xfdef},
+        {0xfe00, 0xfe0f},   {0xfeff, 0xfeff},   {0xffa0, 0xffa0},   {0xfff0, 0xffff},   {0x1bca0, 0x1bca3},
+        {0x1d173, 0x1d17a}, {0xe0000, 0x10ffff}};
+    return in_ranges(code, HIDDEN, sizeof(HIDDEN) / sizeof(HIDDEN[0]));
+}
+
+static bool code_combines(uint32_t code)
+{
+    static constexpr CodeRange MARKS[] = {{0x0300, 0x036f}, {0x0483, 0x0489}, {0x1ab0, 0x1aff},
+                                          {0x1dc0, 0x1dff}, {0x20d0, 0x20ff}, {0xfe20, 0xfe2f}};
+    return in_ranges(code, MARKS, sizeof(MARKS) / sizeof(MARKS[0]));
+}
+
+static char ascii_lower(char c)
+{
+    return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+static bool starts_with_nocase(const char* text, const char* prefix)
+{
+    for (size_t i = 0; prefix[i] != '\0'; i++)
+    {
+        if (ascii_lower(text[i]) != prefix[i])
+        {
+            return false;   // (a shorter text stops here at its end)
+        }
+    }
+    return true;
+}
+
+// "://", "www.", or a word with a dot inside it and a slash after that. A dot
+// alone is fine: "Mr.Driller", "Super Mario Bros.".
+static bool text_has_address(const char* text)
+{
+    bool dotted = false;
+    for (size_t i = 0; text[i] != '\0'; i++)
+    {
+        if (starts_with_nocase(text + i, "://") || starts_with_nocase(text + i, "www."))
+        {
+            return true;
+        }
+        char next = text[i + 1];
+        if (text[i] == ' ')
+        {
+            dotted = false;
+        }
+        else if (text[i] == '.' && i > 0 && text[i - 1] != ' ' && next != '\0' && next != ' ' && next != '/')
+        {
+            dotted = true;
+        }
+        else if (text[i] == '/' && dotted)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool beacon_room_text_allowed(const char* text)
+{
+    static constexpr uint32_t MAX_MARKS = 2;    // in a row: enough for any language, too few to pile up
+    static constexpr uint32_t IDEOGRAPHIC_SPACE = 0x3000;
+    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(text);
+    size_t size = strlen(text);
+    size_t at = 0;
+    uint32_t marks = 0;
+    uint32_t last = 0;
+    while (at < size)
+    {
+        uint32_t code = 0;
+        size_t length = beacon_utf8_next(bytes + at, size - at, &code);
+        if (length == 0 || code_hidden(code))
+        {
+            return false;
+        }
+        marks = code_combines(code) ? marks + 1 : 0;
+        bool blank = code == ' ' || code == IDEOGRAPHIC_SPACE;
+        if (marks > MAX_MARKS || (at == 0 && (blank || marks > 0)))
+        {
+            return false;
+        }
+        last = code;
+        at += length;
+    }
+    return last != ' ' && last != IDEOGRAPHIC_SPACE && !text_has_address(text);
+}
+
+bool beacon_room_info_allowed(const BeaconRoomInfo* info)
+{
+    return beacon_room_text_allowed(info->title) && beacon_room_text_allowed(info->system) &&
+           beacon_room_text_allowed(info->core_name) && beacon_room_text_allowed(info->core_version);
+}
+
+// ---------------------------------------------------------------------------
+// Public rooms: the room info and the list
+// ---------------------------------------------------------------------------
+
+static constexpr uint32_t INFO_MODE = 0;
+static constexpr uint32_t INFO_SEATS = 1;           // 4 bytes
+static constexpr uint32_t INFO_PAD = 5;             // 3 zero bytes
+static constexpr uint32_t INFO_TITLE = 8;
+static constexpr uint32_t INFO_SYSTEM = 72;
+static constexpr uint32_t INFO_CORE_NAME = 104;
+static constexpr uint32_t INFO_CORE_VERSION = 168;
+static constexpr uint32_t INFO_CORE_BUILD = 232;
+static constexpr uint32_t INFO_CORE_ID = 296;
+static constexpr uint32_t INFO_GAME_ID = 328;
+static constexpr uint32_t INFO_GROUP = 376;
+static constexpr uint32_t INFO_PROTOCOL = 408;
+static constexpr uint32_t INFO_HOST_CHECK = 440;
+static constexpr uint32_t INFO_EXTRA = 472;
+static_assert(INFO_EXTRA + 32 == BEACON_ROOM_INFO_SIZE, "room info layout");
+
+static bool seats_fit(const uint8_t* seats)
+{
+    return seats[1] <= BEACON_SEATS_MAX && seats[3] <= BEACON_SEATS_MAX && seats[0] <= seats[1] &&
+           seats[2] <= seats[3] && seats[1] + seats[3] > 0;
+}
+
+bool beacon_room_info_decode(const uint8_t* data, BeaconRoomInfo* out)
+{
+    *out = BeaconRoomInfo{};
+    if (data[INFO_MODE] > static_cast<uint8_t>(BeaconRoomMode::ROLLBACK) || !seats_fit(data + INFO_SEATS) ||
+        !all_zero(data + INFO_PAD, 3))
+    {
+        return false;
+    }
+    out->mode = static_cast<BeaconRoomMode>(data[INFO_MODE]);
+    out->players_in = data[INFO_SEATS];
+    out->player_seats = data[INFO_SEATS + 1];
+    out->spectators_in = data[INFO_SEATS + 2];
+    out->spectator_seats = data[INFO_SEATS + 3];
+    memcpy(out->host_check, data + INFO_HOST_CHECK, sizeof(out->host_check));
+    memcpy(out->extra, data + INFO_EXTRA, sizeof(out->extra));
+    return read_text(data + INFO_TITLE, sizeof(out->title) - 1, TextKind::UTF8, true, out->title) &&
+           read_text(data + INFO_SYSTEM, sizeof(out->system) - 1, TextKind::UTF8, false, out->system) &&
+           read_text(data + INFO_CORE_NAME, sizeof(out->core_name) - 1, TextKind::UTF8, true, out->core_name) &&
+           read_text(data + INFO_CORE_VERSION, sizeof(out->core_version) - 1, TextKind::UTF8, false,
+                     out->core_version) &&
+           read_text(data + INFO_CORE_BUILD, sizeof(out->core_build) - 1, TextKind::HEX, false, out->core_build) &&
+           read_text(data + INFO_CORE_ID, sizeof(out->core_id) - 1, TextKind::CORE_ID, false, out->core_id) &&
+           read_text(data + INFO_GAME_ID, sizeof(out->game_id) - 1, TextKind::ASCII, false, out->game_id) &&
+           read_text(data + INFO_GROUP, sizeof(out->group) - 1, TextKind::ASCII, false, out->group) &&
+           read_text(data + INFO_PROTOCOL, sizeof(out->protocol) - 1, TextKind::ASCII, false, out->protocol);
+}
+
+bool beacon_room_info_encode(const BeaconRoomInfo* info, uint8_t* out)
+{
+    memset(out, 0, BEACON_ROOM_INFO_SIZE);
+    out[INFO_MODE] = static_cast<uint8_t>(info->mode);
+    out[INFO_SEATS] = info->players_in;
+    out[INFO_SEATS + 1] = info->player_seats;
+    out[INFO_SEATS + 2] = info->spectators_in;
+    out[INFO_SEATS + 3] = info->spectator_seats;
+    memcpy(out + INFO_HOST_CHECK, info->host_check, sizeof(info->host_check));
+    memcpy(out + INFO_EXTRA, info->extra, sizeof(info->extra));
+    return info->mode <= BeaconRoomMode::ROLLBACK && seats_fit(out + INFO_SEATS) &&
+           write_text(info->title, sizeof(info->title) - 1, TextKind::UTF8, true, out + INFO_TITLE) &&
+           write_text(info->system, sizeof(info->system) - 1, TextKind::UTF8, false, out + INFO_SYSTEM) &&
+           write_text(info->core_name, sizeof(info->core_name) - 1, TextKind::UTF8, true, out + INFO_CORE_NAME) &&
+           write_text(info->core_version, sizeof(info->core_version) - 1, TextKind::UTF8, false,
+                      out + INFO_CORE_VERSION) &&
+           write_text(info->core_build, sizeof(info->core_build) - 1, TextKind::HEX, false, out + INFO_CORE_BUILD) &&
+           write_text(info->core_id, sizeof(info->core_id) - 1, TextKind::CORE_ID, false, out + INFO_CORE_ID) &&
+           write_text(info->game_id, sizeof(info->game_id) - 1, TextKind::ASCII, false, out + INFO_GAME_ID) &&
+           write_text(info->group, sizeof(info->group) - 1, TextKind::ASCII, false, out + INFO_GROUP) &&
+           write_text(info->protocol, sizeof(info->protocol) - 1, TextKind::ASCII, false, out + INFO_PROTOCOL);
+}
+
+static constexpr uint8_t LIST_MAGIC[4] = {'M', 'T', 'B', 'R'};
+static constexpr uint8_t LIST_VERSION = 1;
+static constexpr uint32_t RECORD_TOKEN = BEACON_LINK_ROOM_SIZE;
+static constexpr uint32_t RECORD_PAD = 39;
+static constexpr uint32_t RECORD_MEETING = 40;
+static constexpr uint32_t RECORD_NAME = 56;
+static constexpr uint32_t RECORD_SECONDS = 88;
+static constexpr uint32_t RECORD_PAD_2 = 92;
+static constexpr uint32_t RECORD_INFO = 96;
+static_assert(RECORD_TOKEN + BEACON_LINK_TOKEN_SIZE == RECORD_PAD, "record layout");
+static_assert(RECORD_NAME + BEACON_ROOM_MAX_NAME == RECORD_SECONDS, "record layout");
+
+static bool base32_fits(const uint8_t* text, size_t size)
+{
+    for (size_t i = 0; i < size; i++)
+    {
+        if (!((text[i] >= 'a' && text[i] <= 'z') || (text[i] >= '2' && text[i] <= '7')))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool beacon_room_list_open(const uint8_t* data, size_t size, BeaconRoomList* out)
+{
+    *out = BeaconRoomList{};
+    if (size < BEACON_ROOM_LIST_HEAD_SIZE || memcmp(data, LIST_MAGIC, 4) != 0 || data[4] != LIST_VERSION ||
+        data[5] != 0 || !all_zero(data + 10, 6))
+    {
+        return false;
+    }
+    uint32_t record_size = read_u16(data + 6);
+    uint32_t count = read_u16(data + 8);
+    if (record_size < BEACON_ROOM_RECORD_SIZE || record_size > BEACON_ROOM_RECORD_MAX_SIZE || record_size % 4 != 0 ||
+        count > BEACON_ROOM_LIST_MAX_COUNT ||
+        size != BEACON_ROOM_LIST_HEAD_SIZE + static_cast<size_t>(count) * record_size)
+    {
+        return false;
+    }
+    out->records = data + BEACON_ROOM_LIST_HEAD_SIZE;
+    out->record_size = record_size;
+    out->count = count;
+    return true;
+}
+
+bool beacon_room_list_get(const BeaconRoomList* list, uint32_t index, BeaconRoomRecord* out)
+{
+    *out = BeaconRoomRecord{};
+    if (index >= list->count)
+    {
+        return false;
+    }
+    const uint8_t* record = list->records + static_cast<size_t>(index) * list->record_size;
+    if (!base32_fits(record, RECORD_PAD) || record[RECORD_PAD] != 0 || !all_zero(record + RECORD_PAD_2, 4))
+    {
+        return false;
+    }
+    memcpy(out->room, record, BEACON_LINK_ROOM_SIZE);
+    memcpy(out->token, record + RECORD_TOKEN, BEACON_LINK_TOKEN_SIZE);
+    memcpy(out->meeting.bytes, record + RECORD_MEETING, BEACON_ID_SIZE);
+    out->open_seconds = static_cast<uint32_t>(read_u16(record + RECORD_SECONDS)) |
+                        static_cast<uint32_t>(read_u16(record + RECORD_SECONDS + 2)) << 16;
+    return !beacon_id_is_zero(&out->meeting) &&
+           read_text(record + RECORD_NAME, BEACON_ROOM_MAX_NAME, TextKind::UTF8, true, out->name) &&
+           beacon_room_info_decode(record + RECORD_INFO, &out->info);
+}
+
+bool beacon_room_list_encode_head(uint32_t count, uint8_t* out)
+{
+    if (count > BEACON_ROOM_LIST_MAX_COUNT)
+    {
+        return false;
+    }
+    memset(out, 0, BEACON_ROOM_LIST_HEAD_SIZE);
+    memcpy(out, LIST_MAGIC, 4);
+    out[4] = LIST_VERSION;
+    write_u16(out + 6, static_cast<uint16_t>(BEACON_ROOM_RECORD_SIZE));
+    write_u16(out + 8, static_cast<uint16_t>(count));
+    return true;
+}
+
+bool beacon_room_list_encode_record(const BeaconRoomRecord* record, uint8_t* out)
+{
+    memset(out, 0, BEACON_ROOM_RECORD_SIZE);
+    if (strlen(record->room) != BEACON_LINK_ROOM_SIZE || strlen(record->token) != BEACON_LINK_TOKEN_SIZE ||
+        beacon_id_is_zero(&record->meeting))
+    {
+        return false;
+    }
+    memcpy(out, record->room, BEACON_LINK_ROOM_SIZE);
+    memcpy(out + RECORD_TOKEN, record->token, BEACON_LINK_TOKEN_SIZE);
+    memcpy(out + RECORD_MEETING, record->meeting.bytes, BEACON_ID_SIZE);
+    write_u16(out + RECORD_SECONDS, static_cast<uint16_t>(record->open_seconds & 0xffffu));
+    write_u16(out + RECORD_SECONDS + 2, static_cast<uint16_t>(record->open_seconds >> 16));
+    return base32_fits(out, RECORD_PAD) &&
+           write_text(record->name, BEACON_ROOM_MAX_NAME, TextKind::UTF8, true, out + RECORD_NAME) &&
+           beacon_room_info_encode(&record->info, out + RECORD_INFO);
+}
+
+// ---------------------------------------------------------------------------
 // Signaling
 // ---------------------------------------------------------------------------
 
@@ -487,6 +927,9 @@ static_assert(OFFSET_ROOM + BEACON_ID_SIZE == OFFSET_ROOM_END, "room layout");
 static_assert(OFFSET_ROOM_END == BEACON_SIGNALING_SIZE_ROOM, "room-only layout");
 static_assert(OFFSET_ROOM_PAD + 3 == BEACON_SIGNALING_SIZE_JOIN, "JOIN layout");
 static_assert(OFFSET_ROOM_END == BEACON_SIGNALING_SIGNAL_HEADER, "SIGNAL layout");
+static constexpr uint32_t OFFSET_PUBLISH_KEY = 24;
+static constexpr uint32_t OFFSET_PUBLISH_INFO = OFFSET_PUBLISH_KEY + BEACON_OWNER_KEY_SIZE;
+static_assert(OFFSET_PUBLISH_INFO + BEACON_ROOM_INFO_SIZE == BEACON_SIGNALING_SIZE_PUBLISH, "PUBLISH layout");
 
 static uint32_t signaling_fixed_size(uint8_t type)
 {
@@ -506,20 +949,24 @@ static uint32_t signaling_fixed_size(uint8_t type)
         case static_cast<uint8_t>(BeaconSignalingType::GUEST_JOINED):
         case static_cast<uint8_t>(BeaconSignalingType::GUEST_LEFT):
             return BEACON_SIGNALING_SIZE_GUEST;
+        case static_cast<uint8_t>(BeaconSignalingType::PUBLISH):
+            return BEACON_SIGNALING_SIZE_PUBLISH;
+        case static_cast<uint8_t>(BeaconSignalingType::PUBLISHED):
+            return BEACON_SIGNALING_SIZE_PUBLISHED;
         default:
-            return 0;   // SIGNAL, GUEST_SIGNAL (variable) or not a signaling type
+            return 0;   // SIGNAL, GUEST_SIGNAL, PING_SIGNAL (variable) or not a signaling type
     }
 }
 
 static bool valid_role(uint8_t role)
 {
-    return role >= static_cast<uint8_t>(BeaconRole::HOST) && role <= static_cast<uint8_t>(BeaconRole::GUEST);
+    return role >= static_cast<uint8_t>(BeaconRole::HOST) && role <= static_cast<uint8_t>(BeaconRole::PING);
 }
 
 static bool valid_refusal(uint8_t reason)
 {
     return reason >= static_cast<uint8_t>(BeaconRefusal::ROOMS_PER_CONNECTION) &&
-           reason <= static_cast<uint8_t>(BeaconRefusal::GUEST_RATE);
+           reason <= static_cast<uint8_t>(BeaconRefusal::PUBLIC_TEXT);
 }
 
 bool beacon_signaling_decode(const uint8_t* data, size_t size, BeaconSignalingMessage* out)
@@ -540,7 +987,8 @@ bool beacon_signaling_decode(const uint8_t* data, size_t size, BeaconSignalingMe
         out->blob = data + BEACON_SIGNALING_SIGNAL_HEADER;
         out->blob_size = static_cast<uint32_t>(size - BEACON_SIGNALING_SIGNAL_HEADER);
     }
-    else if (type == static_cast<uint8_t>(BeaconSignalingType::GUEST_SIGNAL))
+    else if (type == static_cast<uint8_t>(BeaconSignalingType::GUEST_SIGNAL) ||
+             type == static_cast<uint8_t>(BeaconSignalingType::PING_SIGNAL))
     {
         if (size <= BEACON_SIGNALING_GUEST_SIGNAL_HEADER || size > BEACON_SIGNALING_MAX_SIZE)
         {
@@ -595,6 +1043,22 @@ bool beacon_signaling_decode(const uint8_t* data, size_t size, BeaconSignalingMe
             }
             out->guest = data[OFFSET_ROOM_END];
             return all_zero(data + OFFSET_ROOM_PAD, 3);
+        case BeaconSignalingType::PING_SIGNAL:
+            if (data[OFFSET_ROOM_END] >= BEACON_SIGNALING_MAX_PINGS)
+            {
+                return false;
+            }
+            out->ping = data[OFFSET_ROOM_END];
+            return all_zero(data + OFFSET_ROOM_PAD, 3);
+        case BeaconSignalingType::PUBLISH:
+        {
+            BeaconRoomInfo info;
+            out->owner_key = data + OFFSET_PUBLISH_KEY;
+            out->room_info = data + OFFSET_PUBLISH_INFO;
+            return beacon_room_info_decode(out->room_info, &info);
+        }
+        case BeaconSignalingType::PUBLISHED:
+            return read_text(data + OFFSET_ROOM_END, BEACON_ROOM_MAX_NAME, TextKind::UTF8, true, out->name);
         default:
             return true;
     }
@@ -612,7 +1076,7 @@ uint32_t beacon_signaling_encode(const BeaconSignalingMessage* message, uint8_t*
         }
         size = BEACON_SIGNALING_SIGNAL_HEADER + message->blob_size;
     }
-    else if (message->type == BeaconSignalingType::GUEST_SIGNAL)
+    else if (message->type == BeaconSignalingType::GUEST_SIGNAL || message->type == BeaconSignalingType::PING_SIGNAL)
     {
         if (message->blob == nullptr || message->blob_size < 1 || message->blob_size > BEACON_SIGNALING_MAX_GUEST_BLOB)
         {
@@ -656,6 +1120,31 @@ uint32_t beacon_signaling_encode(const BeaconSignalingMessage* message, uint8_t*
                 return 0;
             }
             break;
+        case BeaconSignalingType::PING_SIGNAL:
+            if (message->ping >= BEACON_SIGNALING_MAX_PINGS)
+            {
+                return 0;
+            }
+            break;
+        case BeaconSignalingType::PUBLISH:
+        {
+            BeaconRoomInfo info;
+            if (message->owner_key == nullptr || message->room_info == nullptr ||
+                !beacon_room_info_decode(message->room_info, &info))
+            {
+                return 0;
+            }
+            break;
+        }
+        case BeaconSignalingType::PUBLISHED:
+        {
+            uint8_t name[BEACON_ROOM_MAX_NAME];
+            if (!write_text(message->name, sizeof(name), TextKind::UTF8, true, name))
+            {
+                return 0;
+            }
+            break;
+        }
         default:
             break;
     }
@@ -685,6 +1174,17 @@ uint32_t beacon_signaling_encode(const BeaconSignalingMessage* message, uint8_t*
         case BeaconSignalingType::GUEST_SIGNAL:
             out[OFFSET_ROOM_END] = message->guest;
             memcpy(out + BEACON_SIGNALING_GUEST_SIGNAL_HEADER, message->blob, message->blob_size);
+            break;
+        case BeaconSignalingType::PING_SIGNAL:
+            out[OFFSET_ROOM_END] = message->ping;
+            memcpy(out + BEACON_SIGNALING_GUEST_SIGNAL_HEADER, message->blob, message->blob_size);
+            break;
+        case BeaconSignalingType::PUBLISH:
+            memcpy(out + OFFSET_PUBLISH_KEY, message->owner_key, BEACON_OWNER_KEY_SIZE);
+            memcpy(out + OFFSET_PUBLISH_INFO, message->room_info, BEACON_ROOM_INFO_SIZE);
+            break;
+        case BeaconSignalingType::PUBLISHED:
+            write_text(message->name, BEACON_ROOM_MAX_NAME, TextKind::UTF8, true, out + OFFSET_ROOM_END);
             break;
         default:
             break;

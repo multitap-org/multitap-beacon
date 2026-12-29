@@ -27,7 +27,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
             abort();
         }
         BeaconJoinRoute route;
-        if (beacon_http_join_route(request.target, &route) && strlen(route.room) != BEACON_GUEST_ROOM_SIZE)
+        bool joins = beacon_http_join_route(request.target, &route);
+        BeaconNetplayRoute netplay;
+        if ((joins && strlen(route.room) != BEACON_GUEST_ROOM_SIZE) ||
+            (beacon_http_netplay_route(request.target, &netplay) &&
+             (joins || strncmp(request.target, "/netplay", 8) != 0)))
         {
             abort();
         }

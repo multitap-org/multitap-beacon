@@ -1,5 +1,6 @@
 // Wire format: round trips for every type, one golden packet, and the rejects
-// (sizes, header, padding, field rules).
+// (sizes, header, padding, field rules); public rooms: the room info, the texts
+// strangers may send, PUBLISH / PUBLISHED / PING_SIGNAL and the list.
 
 #include "beacon_wire.h"
 
@@ -420,7 +421,7 @@ static void test_signaling()
     m.reason = BeaconRefusal::ROOMS_FULL;
     size = beacon_signaling_encode(&m, out, sizeof(out));
     check(size == 28 && beacon_signaling_decode(out, size, &d) && d.reason == BeaconRefusal::ROOMS_FULL, "REFUSED");
-    out[24] = 6;
+    out[24] = 9;
     check(!beacon_signaling_decode(out, size, &d), "an unknown refusal reason is refused");
     out[24] = 0;
     check(!beacon_signaling_decode(out, size, &d), "refusal reason 0 is refused");
@@ -514,7 +515,9 @@ static void test_signaling()
     }
     memcpy(bad, out, 28);
     bad[24] = 5;
-    check(!beacon_signaling_decode(bad, 28, &d), "a JOIN with role 5 is refused");
+    check(beacon_signaling_decode(bad, 28, &d) && d.role == BeaconRole::PING, "a JOIN with role 5 is a ping");
+    bad[24] = 6;
+    check(!beacon_signaling_decode(bad, 28, &d), "a JOIN with role 6 is refused");
     bad[24] = 0;
     check(!beacon_signaling_decode(bad, 28, &d), "a JOIN with role 0 is refused");
     bad[24] = 4;
@@ -532,6 +535,241 @@ static void test_signaling()
     check(beacon_signaling_encode(&m, out, sizeof(out)) == 0, "a zero room doesn't encode");
 }
 
+// ---------------------------------------------------------------------------
+// Public rooms
+// ---------------------------------------------------------------------------
+
+static BeaconRoomInfo sample_info()
+{
+    BeaconRoomInfo info;
+    info.mode = BeaconRoomMode::LINK;
+    info.players_in = 1;
+    info.player_seats = 2;
+    info.spectator_seats = 3;
+    snprintf(info.title, sizeof(info.title), "Pok\xc3\xa9mon Diamond");
+    snprintf(info.system, sizeof(info.system), "Nintendo DS");
+    snprintf(info.core_name, sizeof(info.core_name), "melonDS DS");
+    snprintf(info.core_version, sizeof(info.core_version), "1.1.8");
+    snprintf(info.core_build, sizeof(info.core_build), "0123456789abcdef");
+    snprintf(info.core_id, sizeof(info.core_id), "melondsds");
+    snprintf(info.game_id, sizeof(info.game_id), "crc32:89abcdef");
+    snprintf(info.group, sizeof(info.group), "pokemon-gen4");
+    snprintf(info.protocol, sizeof(info.protocol), "3");
+    info.host_check[0] = 0x11;
+    info.extra[31] = 0x22;
+    return info;
+}
+
+static void test_room_info()
+{
+    BeaconRoomInfo info = sample_info();
+    uint8_t bytes[BEACON_ROOM_INFO_SIZE];
+    check(beacon_room_info_encode(&info, bytes), "a room info encodes");
+    BeaconRoomInfo back;
+    uint8_t again[BEACON_ROOM_INFO_SIZE];
+    check(beacon_room_info_decode(bytes, &back) && back.mode == BeaconRoomMode::LINK && back.players_in == 1 &&
+              back.player_seats == 2 && back.spectator_seats == 3 && strcmp(back.title, info.title) == 0 &&
+              strcmp(back.group, "pokemon-gen4") == 0 && strcmp(back.protocol, "3") == 0 &&
+              back.host_check[0] == 0x11 && back.extra[31] == 0x22 && beacon_room_info_encode(&back, again) &&
+              memcmp(bytes, again, sizeof(bytes)) == 0,
+          "and comes back the same");
+    check(memcmp(bytes + 8, "Pok", 3) == 0 && memcmp(bytes + 104, "melonDS DS", 11) == 0 &&
+              memcmp(bytes + 296, "melondsds", 10) == 0 && memcmp(bytes + 376, "pokemon-gen4", 13) == 0 &&
+              bytes[440] == 0x11 && bytes[503] == 0x22,
+          "the offsets PROTOCOL.md gives");
+
+    struct Case
+    {
+        uint32_t at;
+        uint8_t value;
+        const char* what;
+    };
+    const Case cases[] = {
+        {0, 3, "an unknown mode"},
+        {1, 3, "more players in than seats"},
+        {2, 17, "17 player seats"},
+        {3, 4, "more spectators in than seats"},
+        {4, 17, "17 spectator seats"},
+        {5, 1, "a padding byte set"},
+        {8, 0, "text after a title's end"},
+        {9, 0x07, "a control character in the title"},
+        {11, 0x28, "broken UTF-8 in the title"},
+        {71, 'x', "a byte after the title's padding starts"},
+        {104, 0, "text after a core name's end"},
+        {232, 'A', "a build id with an uppercase digit"},
+        {296, 'M', "an uppercase core id"},
+        {297, '/', "a slash in the core id"},
+        {328, 0x80, "a game id that isn't ASCII"},
+        {376, 0x1f, "a control character in the group"},
+        {408, 0x7f, "DEL in the protocol"},
+    };
+    for (const Case& c : cases)
+    {
+        memcpy(again, bytes, sizeof(bytes));
+        again[c.at] = c.value;
+        check(!beacon_room_info_decode(again, &back), c.what);
+    }
+    memcpy(again, bytes, sizeof(bytes));
+    memset(again + 8, 0, 64);
+    check(!beacon_room_info_decode(again, &back), "no title");
+    memcpy(again, bytes, sizeof(bytes));
+    memset(again + 1, 0, 4);
+    check(!beacon_room_info_decode(again, &back), "no seat at all");
+    memset(info.title, 'x', 64);
+    check(beacon_room_info_encode(&info, bytes) && beacon_room_info_decode(bytes, &back) && strlen(back.title) == 64,
+          "a title may fill its field");
+}
+
+static void test_room_texts()
+{
+    const char* allowed[] = {
+        "",
+        "Super Mario Bros.",
+        "Mr.Driller 2",
+        "S.O.S. / Bonus",
+        "F/A-18 Interceptor",
+        "Pok\xc3\xa9mon",
+        "Pokemon\xcc\x81 e\xcc\x81\xcc\x82",
+        "\xe3\x82\xbc\xe3\x83\xab\xe3\x83\x80\xe3\x80\x80\xe4\xbc\x9d\xe8\xaa\xac",     // an ideographic space inside
+        "\xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d",
+        "\xf0\x9f\x8e\xae Party",
+        "@everyone",     // text like any other: whoever shows it must not act on it
+        "wwwest",
+    };
+    for (const char* text : allowed)
+    {
+        check(beacon_room_text_allowed(text), text);
+    }
+    const char* refused[] = {
+        " Doom",
+        "Doom ",
+        "Doom\xe3\x80\x80",
+        "Do\xe2\x80\x8bom",              // zero width space
+        "Doom\xe2\x80\xae",              // right-to-left override
+        "Doom\xe2\x81\xa6x",             // isolate
+        "Do\xc2\xa0om",                  // no-break space
+        "Do\xc2\xadom",                  // soft hyphen
+        "\xef\xbb\xbf" "Doom",           // byte order mark
+        "\xee\x80\x80",                  // private use
+        "\xf3\xa0\x81\x81",              // a tag
+        "\xcc\x81" "e",                  // an accent on nothing
+        "e\xcc\x81\xcc\x81\xcc\x81",     // three accents
+        "see https://x",
+        "WWW.example.com",
+        "example.com/free",
+        "go to example.com/",
+        "Doom\xff",
+    };
+    for (const char* text : refused)
+    {
+        check(!beacon_room_text_allowed(text), text);
+    }
+    BeaconRoomInfo info = sample_info();
+    check(beacon_room_info_allowed(&info), "the sample's texts are allowed");
+    snprintf(info.core_version, sizeof(info.core_version), "1.0 www.x");
+    check(!beacon_room_info_allowed(&info), "an address in the core version isn't");
+}
+
+static void test_room_messages()
+{
+    BeaconRoomInfo info = sample_info();
+    uint8_t info_bytes[BEACON_ROOM_INFO_SIZE];
+    beacon_room_info_encode(&info, info_bytes);
+    uint8_t owner[BEACON_OWNER_KEY_SIZE];
+    memset(owner, 0x77, sizeof(owner));
+    BeaconSignalingMessage m;
+    m.type = BeaconSignalingType::PUBLISH;
+    memset(m.room.bytes, 0x5a, BEACON_ID_SIZE);
+    m.owner_key = owner;
+    m.room_info = info_bytes;
+    uint8_t out[BEACON_SIGNALING_MAX_SIZE + 8];
+    uint32_t size = beacon_signaling_encode(&m, out, sizeof(out));
+    BeaconSignalingMessage d;
+    check(size == 560 && out[5] == 27 && beacon_signaling_decode(out, size, &d) &&
+              d.type == BeaconSignalingType::PUBLISH && d.owner_key == out + 24 && d.room_info == out + 56 &&
+              memcmp(d.room_info, info_bytes, sizeof(info_bytes)) == 0,
+          "PUBLISH round trip");
+    check(!beacon_signaling_decode(out, size - 1, &d) && !beacon_signaling_decode(out, size + 1, &d),
+          "PUBLISH has one size");
+    out[56] = 9;
+    check(!beacon_signaling_decode(out, size, &d), "PUBLISH with a bad room info is refused");
+    m.room_info = nullptr;
+    check(beacon_signaling_encode(&m, out, sizeof(out)) == 0, "PUBLISH without a room info doesn't encode");
+
+    m = BeaconSignalingMessage{};
+    m.type = BeaconSignalingType::PUBLISHED;
+    memset(m.room.bytes, 0x5a, BEACON_ID_SIZE);
+    check(beacon_signaling_encode(&m, out, sizeof(out)) == 0, "PUBLISHED without a name doesn't encode");
+    snprintf(m.name, sizeof(m.name), "Lively Lynx");
+    size = beacon_signaling_encode(&m, out, sizeof(out));
+    check(size == 56 && beacon_signaling_decode(out, size, &d) && strcmp(d.name, "Lively Lynx") == 0,
+          "PUBLISHED round trip");
+    out[55] = 'x';
+    check(!beacon_signaling_decode(out, size, &d), "PUBLISHED with text after the name's end is refused");
+
+    m = BeaconSignalingMessage{};
+    m.type = BeaconSignalingType::PING_SIGNAL;
+    memset(m.room.bytes, 0x5a, BEACON_ID_SIZE);
+    m.ping = 3;
+    m.blob = owner;
+    m.blob_size = sizeof(owner);
+    size = beacon_signaling_encode(&m, out, sizeof(out));
+    check(size == 28 + sizeof(owner) && beacon_signaling_decode(out, size, &d) && d.ping == 3 && d.guest == 0 &&
+              d.blob == out + 28 && d.blob_size == sizeof(owner),
+          "PING_SIGNAL round trip");
+    out[24] = 4;
+    check(!beacon_signaling_decode(out, size, &d), "ping place 4 is refused");
+    m.ping = 4;
+    check(beacon_signaling_encode(&m, out, sizeof(out)) == 0, "ping place 4 doesn't encode");
+}
+
+static void test_room_list()
+{
+    BeaconRoomRecord record;
+    snprintf(record.room, sizeof(record.room), "7hqelxhbgx2e3");
+    snprintf(record.token, sizeof(record.token), "abcdefghijklmnopqrstuvwxyz");
+    memset(record.meeting.bytes, 0x33, BEACON_ID_SIZE);
+    snprintf(record.name, sizeof(record.name), "Lively Lynx");
+    record.open_seconds = 0x01020304;
+    record.info = sample_info();
+    // Three records of a later server's size, 8 bytes longer; the second one broken.
+    static constexpr uint32_t LATER = BEACON_ROOM_RECORD_SIZE + 8;
+    uint8_t list[BEACON_ROOM_LIST_HEAD_SIZE + 3 * LATER] = {};
+    check(beacon_room_list_encode_head(3, list), "a list's head");
+    check(memcmp(list, "MTBR\x01\x00\x58\x02\x03\x00", 10) == 0, "its golden bytes: 600 bytes a record");
+    list[6] = static_cast<uint8_t>(LATER & 0xff);
+    for (uint32_t i = 0; i < 3; i++)
+    {
+        uint8_t* at = list + BEACON_ROOM_LIST_HEAD_SIZE + i * LATER;
+        check(beacon_room_list_encode_record(&record, at), "a record encodes");
+        memset(at + BEACON_ROOM_RECORD_SIZE, 0xee, 8);
+    }
+    list[BEACON_ROOM_LIST_HEAD_SIZE + LATER] = 'A';     // not base32
+    BeaconRoomList open;
+    BeaconRoomRecord back;
+    check(beacon_room_list_open(list, sizeof(list), &open) && open.count == 3 && open.record_size == LATER,
+          "a list with longer records opens");
+    check(beacon_room_list_get(&open, 0, &back) && strcmp(back.room, record.room) == 0 &&
+              strcmp(back.token, record.token) == 0 && beacon_id_equal(&back.meeting, &record.meeting) &&
+              strcmp(back.name, "Lively Lynx") == 0 && back.open_seconds == 0x01020304 &&
+              strcmp(back.info.title, record.info.title) == 0,
+          "the first record");
+    check(!beacon_room_list_get(&open, 1, &back), "a broken record is refused");
+    check(beacon_room_list_get(&open, 2, &back), "and the one after it is still good");
+    check(!beacon_room_list_get(&open, 3, &back), "past the end");
+    check(!beacon_room_list_open(list, sizeof(list) - 1, &open), "a short list is refused");
+    list[8] = 4;
+    check(!beacon_room_list_open(list, sizeof(list), &open), "a count that doesn't match the size is refused");
+    uint8_t empty[BEACON_ROOM_LIST_HEAD_SIZE];
+    check(beacon_room_list_encode_head(0, empty) && beacon_room_list_open(empty, sizeof(empty), &open) &&
+              open.count == 0,
+          "an empty list");
+    empty[4] = 2;
+    check(!beacon_room_list_open(empty, sizeof(empty), &open), "version 2 is refused");
+    snprintf(record.room, sizeof(record.room), "7hqelxhbgx2e");
+    check(!beacon_room_list_encode_record(&record, list), "a room of 12 characters doesn't encode");
+}
+
 int main()
 {
     test_round_trips();
@@ -540,6 +778,10 @@ int main()
     test_padding_rejects();
     test_field_rejects();
     test_signaling();
+    test_room_info();
+    test_room_texts();
+    test_room_messages();
+    test_room_list();
     if (g_failures != 0)
     {
         fprintf(stderr, "%u failures\n", g_failures);

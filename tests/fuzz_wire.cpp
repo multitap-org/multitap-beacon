@@ -10,7 +10,8 @@
 #include <cstdlib>
 #include <cstring>
 
-// The same for signaling messages (whose SIGNAL blob is the only variable size).
+// The same for signaling messages (only the blobs of SIGNAL, GUEST_SIGNAL and
+// PING_SIGNAL have a variable size).
 static void check_signaling(const uint8_t* data, size_t size)
 {
     BeaconSignalingMessage message;
@@ -18,7 +19,12 @@ static void check_signaling(const uint8_t* data, size_t size)
     {
         return;
     }
+    bool indexed =
+        message.type == BeaconSignalingType::GUEST_SIGNAL || message.type == BeaconSignalingType::PING_SIGNAL;
     if (size > BEACON_SIGNALING_MAX_SIZE ||
+        (indexed && (message.blob != data + BEACON_SIGNALING_GUEST_SIGNAL_HEADER ||
+                     message.blob_size + BEACON_SIGNALING_GUEST_SIGNAL_HEADER != size)) ||
+        (message.type == BeaconSignalingType::PUBLISH && size != BEACON_SIGNALING_SIZE_PUBLISH) ||
         (message.type == BeaconSignalingType::SIGNAL &&
          (message.blob != data + BEACON_SIGNALING_SIGNAL_HEADER || message.blob_size + BEACON_SIGNALING_SIGNAL_HEADER != size)))
     {

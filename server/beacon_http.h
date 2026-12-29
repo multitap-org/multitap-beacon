@@ -16,7 +16,9 @@
 // - POST /join/<room>/seats      the host puts how many are in (numbers only),
 //                                with the same proof;
 // - GET  /join/noise.png         white noise, the picture of a card without a
-//                                screenshot (and of a room with no card).
+//                                screenshot (and of a room with no card);
+// - GET  /netplay/               the page of the public rooms;
+// - GET  /netplay/rooms          the list it reads (beacon_wire's room list).
 // The room is derived from the card key, and the card key from the token:
 //   card key = BLAKE2b-256("multitap guest card v1" || token)   (host side)
 //   room     = base32(BLAKE2b-256("multitap guest room v1" || card key)), 13 chars
@@ -37,7 +39,7 @@ constexpr size_t BEACON_HTTP_MAX_HEAD = 4096;
 constexpr size_t BEACON_HTTP_MAX_TARGET = 256;
 constexpr size_t BEACON_HTTP_MAX_HOST = 128;
 
-constexpr uint32_t BEACON_GUEST_ROOM_SIZE = 13;      // base32 characters: 65 bits
+constexpr uint32_t BEACON_GUEST_ROOM_SIZE = BEACON_LINK_ROOM_SIZE;   // base32 characters: 65 bits
 constexpr uint32_t BEACON_GUEST_CARD_KEY_SIZE = 32;
 constexpr uint32_t BEACON_CARD_MAX_TITLE = 64;       // bytes of UTF-8
 constexpr uint32_t BEACON_CARD_MAX_PNG = 256 * 1024;
@@ -50,7 +52,6 @@ constexpr uint32_t BEACON_CARD_MAX_UPLOAD = BEACON_GUEST_CARD_KEY_SIZE + 1 + BEA
 // A seats upload's body: the card key, then players in, player seats,
 // spectators in, spectator seats (1 byte each).
 constexpr uint32_t BEACON_SEATS_UPLOAD_SIZE = BEACON_GUEST_CARD_KEY_SIZE + 4;
-constexpr uint8_t BEACON_SEATS_MAX = 16;             // per kind of seat
 
 enum class BeaconHttpParse : uint8_t
 {
@@ -94,6 +95,20 @@ struct BeaconJoinRoute
     char room[BEACON_GUEST_ROOM_SIZE + 1] = {};
 };
 
+enum class BeaconNetplayRoute : uint8_t
+{
+    PAGE,       // /netplay/
+    ROOMS,      // /netplay/rooms
+};
+
+// A public room's link, all of it from the owner key.
+struct BeaconPublicLink
+{
+    char token[BEACON_LINK_TOKEN_SIZE + 1] = {};
+    char room[BEACON_GUEST_ROOM_SIZE + 1] = {};
+    BeaconId meeting = {};
+};
+
 struct BeaconCardUpload
 {
     uint8_t card_key[BEACON_GUEST_CARD_KEY_SIZE] = {};
@@ -126,6 +141,12 @@ BeaconHttpParse beacon_http_parse_request(const uint8_t* data, size_t size, Beac
 // A /join/... target (a query string is ignored). False for anything else,
 // or a room that isn't 13 lowercase base32 characters.
 bool beacon_http_join_route(const char* target, BeaconJoinRoute* out);
+
+// A /netplay... target (a query string is ignored). False for anything else.
+bool beacon_http_netplay_route(const char* target, BeaconNetplayRoute* out);
+
+// A public room's link from its owner key (PROTOCOL.md, "Public rooms").
+void beacon_public_link_from_owner_key(const uint8_t owner_key[BEACON_OWNER_KEY_SIZE], BeaconPublicLink* out);
 
 // The room for a card key, and the meeting id (signaling room) for a room.
 void beacon_guest_room_from_card_key(const uint8_t card_key[BEACON_GUEST_CARD_KEY_SIZE],
@@ -176,6 +197,9 @@ size_t beacon_join_page_render(const char* page_template, const BeaconJoinPage* 
 
 // The white noise PNG (packaging/join/noise.png, compiled in).
 const uint8_t* beacon_join_noise(size_t* size);
+
+// The page of the public rooms (packaging/netplay/index.html, compiled in).
+const uint8_t* beacon_netplay_page(size_t* size);
 
 // The built-in join page (used when no --join-page file is given).
 const char* beacon_join_page_builtin();

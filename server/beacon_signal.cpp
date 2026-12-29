@@ -5,6 +5,7 @@
 #include "beacon_log.h"
 #include "beacon_net.h"
 #include "beacon_random.h"
+#include "beacon_room_names.h"
 
 #include <monocypher.h>
 
@@ -318,10 +319,14 @@ static void list_remove(BeaconConnection* connection, uint32_t slot)
     }
 }
 
-// Takes connection `index` off its side of room `slot` (not off its list),
-// tells the other side, and forgets the room if it's empty.
-// A guest room's host is gone: every guest gets LEFT and leaves it, and the
-// room is forgotten.
+static void public_room_forget(BeaconSignal* signal, uint32_t public_index)
+{
+    signal->public_rooms[public_index] = BeaconPublicRoom{};
+    signal->stats.public_rooms--;
+}
+
+// A guest room's host is gone: every guest (and ping) gets LEFT and leaves
+// it, and the room is forgotten, with its place on the list if it had one.
 static void guest_room_end(BeaconSignal* signal, uint32_t slot, uint64_t now_ms)
 {
     BeaconRoom* room = &signal->rooms[slot];
@@ -335,8 +340,42 @@ static void guest_room_end(BeaconSignal* signal, uint32_t slot, uint64_t now_ms)
             send_message(signal, guest, BeaconSignalingType::LEFT, &room->id, 0, now_ms);
         }
     }
+    if (room->public_room != BEACON_SIGNAL_NONE)
+    {
+        BeaconPublicRoom* shown = &signal->public_rooms[room->public_room];
+        for (uint32_t i = 0; i < BEACON_SIGNALING_MAX_PINGS; i++)
+        {
+            uint32_t visitor = shown->pings[i].connection;
+            if (visitor != BEACON_SIGNAL_NONE)
+            {
+                shown->pings[i] = BeaconPing{};
+                list_remove(&signal->connections[visitor], slot);
+                send_message(signal, visitor, BeaconSignalingType::LEFT, &room->id, 0, now_ms);
+            }
+        }
+        public_room_forget(signal, room->public_room);
+    }
     *room = BeaconRoom{};
     signal->stats.rooms--;
+}
+
+// Connection `index`'s ping place in `room`, or NONE (also for a room that
+// isn't public). With NONE as `index`: a free place.
+static uint32_t ping_index_of(const BeaconSignal* signal, const BeaconRoom* room, uint32_t index)
+{
+    if (room->public_room == BEACON_SIGNAL_NONE)
+    {
+        return BEACON_SIGNAL_NONE;
+    }
+    const BeaconPublicRoom* shown = &signal->public_rooms[room->public_room];
+    for (uint32_t i = 0; i < BEACON_SIGNALING_MAX_PINGS; i++)
+    {
+        if (shown->pings[i].connection == index)
+        {
+            return i;
+        }
+    }
+    return BEACON_SIGNAL_NONE;
 }
 
 static uint32_t guest_index_of(const BeaconRoom* room, uint32_t index)
@@ -351,6 +390,8 @@ static uint32_t guest_index_of(const BeaconRoom* room, uint32_t index)
     return BEACON_SIGNAL_NONE;
 }
 
+// Takes connection `index` off its side of room `slot` (not off its list),
+// tells the other side, and forgets the room if it's empty.
 static void room_remove_side(BeaconSignal* signal, uint32_t slot, uint32_t index, uint64_t now_ms)
 {
     BeaconRoom* room = &signal->rooms[slot];
@@ -370,6 +411,12 @@ static void room_remove_side(BeaconSignal* signal, uint32_t slot, uint32_t index
                 send_message(signal, room->host, BeaconSignalingType::GUEST_LEFT, &room->id,
                              static_cast<uint8_t>(guest), now_ms);
             }
+        }
+        uint32_t ping = ping_index_of(signal, room, index);
+        if (ping != BEACON_SIGNAL_NONE)
+        {
+            // The host isn't told: it closes its pings by the clock.
+            signal->public_rooms[room->public_room].pings[ping] = BeaconPing{};
         }
         return;
     }
@@ -487,6 +534,11 @@ static bool refill_body(BeaconSignal* signal, BeaconConnection* connection)
     {
         size_t noise_size = 0;
         source = beacon_join_noise(&noise_size);
+    }
+    else if (connection->body_kind == BeaconBodyKind::NETPLAY_PAGE)
+    {
+        size_t page_size = 0;
+        source = beacon_netplay_page(&page_size);
     }
     else
     {
@@ -627,7 +679,10 @@ static bool handle_join_guest_host(BeaconSignal* signal, uint32_t index, const B
     BeaconConnection* connection = &signal->connections[index];
     uint32_t free_slot = BEACON_SIGNAL_NONE;
     uint32_t slot = room_find(signal, &message->room, &free_slot);
-    if (slot != BEACON_SIGNAL_NONE && signal->rooms[slot].guest_room == 0)
+    // A public room's link is known to everybody: only PUBLISH, with the owner
+    // key, may be its host.
+    if (slot != BEACON_SIGNAL_NONE &&
+        (signal->rooms[slot].guest_room == 0 || signal->rooms[slot].public_room != BEACON_SIGNAL_NONE))
     {
         refuse_join(signal, index, &message->room, BeaconRefusal::ROOM_KIND, now_ms);
         return true;
@@ -741,6 +796,64 @@ static bool handle_join_guest(BeaconSignal* signal, uint32_t index, const Beacon
     return true;
 }
 
+// JOIN to measure the latency to a public room's host.
+static bool handle_join_ping(BeaconSignal* signal, uint32_t index, const BeaconSignalingMessage* message,
+                             uint64_t now_ms)
+{
+    BeaconConnection* connection = &signal->connections[index];
+    uint32_t free_slot = BEACON_SIGNAL_NONE;
+    uint32_t slot = room_find(signal, &message->room, &free_slot);
+    if (slot == BEACON_SIGNAL_NONE || signal->rooms[slot].public_room == BEACON_SIGNAL_NONE)
+    {
+        signal->stats.not_found++;
+        send_message(signal, index, BeaconSignalingType::NOT_FOUND, &message->room, 0, now_ms);
+        return true;
+    }
+    BeaconRoom* room = &signal->rooms[slot];
+    BeaconPublicRoom* shown = &signal->public_rooms[room->public_room];
+    if (list_has(connection, slot))
+    {
+        // Already in it, as the host, a guest or a ping: one part per socket.
+        signal->stats.protocol_errors++;
+        start_closing(signal, index, BEACON_WS_CLOSE_POLICY, now_ms);
+        return false;
+    }
+    BeaconRefusal refusal = BeaconRefusal::GUEST_RATE;
+    uint32_t place = ping_index_of(signal, room, BEACON_SIGNAL_NONE);
+    bool refused = true;
+    if (connection->room_count >= BEACON_SIGNAL_MAX_ROOMS_PER_CONNECTION)
+    {
+        refusal = BeaconRefusal::ROOMS_PER_CONNECTION;
+    }
+    else if (place == BEACON_SIGNAL_NONE)
+    {
+        refusal = BeaconRefusal::GUESTS_FULL;
+    }
+    else
+    {
+        // The socket's own bucket first, so one that asks too often doesn't
+        // use up the room's.
+        refused = !bucket_take_per_minute(&connection->ping_join_tokens_milli, &connection->ping_joins_last_ms, now_ms,
+                                          BEACON_PING_JOINS_PER_MINUTE, BEACON_PING_JOIN_BURST) ||
+                  !bucket_take_per_minute(&shown->ping_tokens_milli, &shown->pings_last_ms, now_ms,
+                                          BEACON_PINGS_PER_MINUTE, BEACON_PING_BURST);
+    }
+    if (refused)
+    {
+        signal->stats.pings_refused++;
+        send_message(signal, index, BeaconSignalingType::REFUSED, &message->room, static_cast<uint8_t>(refusal),
+                     now_ms);
+        return true;
+    }
+    shown->pings[place].connection = index;
+    shown->pings[place].until_ms = now_ms + BEACON_PING_MS;
+    connection->rooms[connection->room_count++] = slot;
+    signal->stats.joins++;
+    signal->stats.pings++;
+    send_message(signal, index, BeaconSignalingType::JOINED, &room->id, 1, now_ms);
+    return true;
+}
+
 // JOIN: returns false if the connection was closed for it.
 static bool handle_join(BeaconSignal* signal, uint32_t index, const BeaconSignalingMessage* message, uint64_t now_ms)
 {
@@ -751,6 +864,10 @@ static bool handle_join(BeaconSignal* signal, uint32_t index, const BeaconSignal
     if (message->role == BeaconRole::GUEST)
     {
         return handle_join_guest(signal, index, message, now_ms);
+    }
+    if (message->role == BeaconRole::PING)
+    {
+        return handle_join_ping(signal, index, message, now_ms);
     }
     BeaconConnection* connection = &signal->connections[index];
     uint32_t free_slot = BEACON_SIGNAL_NONE;
@@ -858,15 +975,16 @@ static bool forward_message(BeaconSignal* signal, uint32_t target, const BeaconS
 }
 
 // A guest's SIGNAL in its guest room: to the host as GUEST_SIGNAL, with the
-// guest's index. The host's own SIGNAL here is a mistake (it must say which
+// guest's index (a ping's as PING_SIGNAL, with its place). The host's own SIGNAL here is a mistake (it must say which
 // guest): NOT_FOUND.
 static void handle_guest_signal_up(BeaconSignal* signal, uint32_t index, uint32_t slot,
                                    const BeaconSignalingMessage* message, uint64_t now_ms)
 {
     const BeaconRoom* room = &signal->rooms[slot];
     uint32_t guest = guest_index_of(room, index);
+    uint32_t ping = ping_index_of(signal, room, index);
     uint32_t host = room->host;
-    if (guest == BEACON_SIGNAL_NONE || host == BEACON_SIGNAL_NONE ||
+    if ((guest == BEACON_SIGNAL_NONE && ping == BEACON_SIGNAL_NONE) || host == BEACON_SIGNAL_NONE ||
         signal->connections[host].state != BeaconConnectionState::OPEN)
     {
         signal->stats.not_found++;
@@ -881,9 +999,10 @@ static void handle_guest_signal_up(BeaconSignal* signal, uint32_t index, uint32_
         return;
     }
     BeaconSignalingMessage up;
-    up.type = BeaconSignalingType::GUEST_SIGNAL;
+    up.type = guest != BEACON_SIGNAL_NONE ? BeaconSignalingType::GUEST_SIGNAL : BeaconSignalingType::PING_SIGNAL;
     up.room = message->room;
-    up.guest = static_cast<uint8_t>(guest);
+    up.guest = guest != BEACON_SIGNAL_NONE ? static_cast<uint8_t>(guest) : uint8_t{0};
+    up.ping = ping != BEACON_SIGNAL_NONE ? static_cast<uint8_t>(ping) : uint8_t{0};
     up.blob = message->blob;
     up.blob_size = message->blob_size;
     if (!forward_message(signal, host, &up, now_ms))
@@ -924,6 +1043,321 @@ static void handle_guest_signal_down(BeaconSignal* signal, uint32_t index, const
         return;
     }
     signal->stats.signals++;
+}
+
+// PING_SIGNAL from a public room's host: to the ping in that place as SIGNAL.
+// Nobody there (it left, or its time was up): dropped.
+static void handle_ping_signal_down(BeaconSignal* signal, uint32_t index, const BeaconSignalingMessage* message,
+                                    uint64_t now_ms)
+{
+    uint32_t free_slot = BEACON_SIGNAL_NONE;
+    uint32_t slot = room_find(signal, &message->room, &free_slot);
+    if (slot == BEACON_SIGNAL_NONE || signal->rooms[slot].public_room == BEACON_SIGNAL_NONE ||
+        signal->rooms[slot].host != index)
+    {
+        signal->stats.not_found++;
+        send_message(signal, index, BeaconSignalingType::NOT_FOUND, &message->room, 0, now_ms);
+        return;
+    }
+    uint32_t visitor = signal->public_rooms[signal->rooms[slot].public_room].pings[message->ping].connection;
+    if (visitor == BEACON_SIGNAL_NONE || signal->connections[visitor].state != BeaconConnectionState::OPEN)
+    {
+        return;
+    }
+    BeaconSignalingMessage down;
+    down.type = BeaconSignalingType::SIGNAL;
+    down.room = message->room;
+    down.blob = message->blob;
+    down.blob_size = message->blob_size;
+    if (forward_message(signal, visitor, &down, now_ms))
+    {
+        signal->stats.signals++;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Public rooms: PUBLISH
+// ---------------------------------------------------------------------------
+
+static bool public_name_taken(const BeaconSignal* signal, const char* name)
+{
+    for (uint32_t i = 0; i < signal->public_rooms.size(); i++)
+    {
+        if (signal->public_rooms[i].used != 0 && strcmp(signal->public_rooms[i].name, name) == 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A name no listed room has. There are many more names than rooms, so there
+// always is one.
+static void public_name_pick(const BeaconSignal* signal, const BeaconId* meeting, char* out)
+{
+    static constexpr uint32_t STEP = 27;    // to another letter, and with no common factor with the count
+    uint32_t index = beacon_room_name_first(meeting);
+    for (uint32_t i = 0; i < beacon_room_name_count(); i++)
+    {
+        beacon_room_name(index, out);
+        if (!public_name_taken(signal, out))
+        {
+            return;
+        }
+        index = (index + STEP) % beacon_room_name_count();
+    }
+}
+
+static uint32_t public_opens_of(const BeaconSignal* signal, const uint8_t source[16], uint64_t now_ms)
+{
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < signal->public_opens.size(); i++)
+    {
+        const BeaconPublicOpen* open = &signal->public_opens[i];
+        if (open->used != 0 && now_ms - open->at_ms < BEACON_PUBLIC_OPENS_MS && memcmp(open->source_key, source, 16) == 0)
+        {
+            count++;
+        }
+    }
+    return count;
+}
+
+// Whether connection `index` may open one more public room. `refusal` says why not.
+static bool public_may_open(const BeaconSignal* signal, uint32_t index, uint64_t now_ms, BeaconRefusal* refusal)
+{
+    const uint8_t* source = signal->connections[index].source_key;
+    uint32_t same = 0;
+    for (uint32_t i = 0; i < signal->public_rooms.size(); i++)
+    {
+        const BeaconPublicRoom* shown = &signal->public_rooms[i];
+        if (shown->used != 0 && memcmp(shown->source_key, source, 16) == 0)
+        {
+            same++;
+        }
+    }
+    if (signal->stats.public_rooms >= signal->public_rooms.size())
+    {
+        *refusal = BeaconRefusal::PUBLIC_FULL;
+        return false;
+    }
+    if (same >= signal->config.max_public_rooms_per_source)
+    {
+        *refusal = BeaconRefusal::PUBLIC_PER_SOURCE;
+        return false;
+    }
+    if (public_opens_of(signal, source, now_ms) >= BEACON_PUBLIC_OPENS)
+    {
+        *refusal = BeaconRefusal::GUEST_RATE;
+        return false;
+    }
+    return true;
+}
+
+static void refuse_publish(BeaconSignal* signal, uint32_t index, const BeaconId* room, BeaconRefusal reason,
+                           uint64_t now_ms)
+{
+    signal->stats.publishes_refused++;
+    send_message(signal, index, BeaconSignalingType::REFUSED, room, static_cast<uint8_t>(reason), now_ms);
+}
+
+static void send_published(BeaconSignal* signal, uint32_t index, const BeaconPublicRoom* shown, uint64_t now_ms)
+{
+    BeaconSignalingMessage message;
+    message.type = BeaconSignalingType::PUBLISHED;
+    message.room = shown->link.meeting;
+    snprintf(message.name, sizeof(message.name), "%s", shown->name);
+    forward_message(signal, index, &message, now_ms);
+}
+
+// Takes one side out of the room under a public room's meeting id, whoever it
+// is: it gets LEFT, unless it's the socket that is publishing.
+static void evict_side(BeaconSignal* signal, uint32_t slot, uint32_t side, uint32_t publisher, uint64_t now_ms)
+{
+    if (side == BEACON_SIGNAL_NONE)
+    {
+        return;
+    }
+    list_remove(&signal->connections[side], slot);
+    if (side != publisher)
+    {
+        send_message(signal, side, BeaconSignalingType::LEFT, &signal->rooms[slot].id, 0, now_ms);
+    }
+}
+
+static void room_evict(BeaconSignal* signal, uint32_t slot, uint32_t publisher, uint64_t now_ms)
+{
+    BeaconRoom* room = &signal->rooms[slot];
+    signal->stats.replaced++;
+    evict_side(signal, slot, room->host, publisher, now_ms);
+    if (room->guest_room != 0)
+    {
+        guest_room_end(signal, slot, now_ms);
+        return;
+    }
+    evict_side(signal, slot, room->client, publisher, now_ms);
+    *room = BeaconRoom{};
+    signal->stats.rooms--;
+}
+
+// PUBLISH: opens a public room with this socket as its host, or refreshes it.
+// Returns false if the connection was closed for it.
+static bool handle_publish(BeaconSignal* signal, uint32_t index, const BeaconSignalingMessage* message,
+                           uint64_t now_ms)
+{
+    BeaconConnection* connection = &signal->connections[index];
+    if (!bucket_take_per_minute(&connection->publish_tokens_milli, &connection->publishes_last_ms, now_ms,
+                                BEACON_PUBLISHES_PER_MINUTE, BEACON_PUBLISH_BURST))
+    {
+        refuse_publish(signal, index, &message->room, BeaconRefusal::GUEST_RATE, now_ms);
+        return true;
+    }
+    BeaconPublicLink link;
+    beacon_public_link_from_owner_key(message->owner_key, &link);
+    if (!beacon_id_equal(&link.meeting, &message->room))
+    {
+        signal->stats.protocol_errors++;
+        start_closing(signal, index, BEACON_WS_CLOSE_POLICY, now_ms);
+        return false;
+    }
+    BeaconRoomInfo info;
+    beacon_room_info_decode(message->room_info, &info);     // the message's decoder accepted it already
+    if (!beacon_room_info_allowed(&info))
+    {
+        refuse_publish(signal, index, &message->room, BeaconRefusal::PUBLIC_TEXT, now_ms);
+        return true;
+    }
+    uint32_t free_slot = BEACON_SIGNAL_NONE;
+    uint32_t slot = room_find(signal, &message->room, &free_slot);
+    BeaconRoom* room = slot != BEACON_SIGNAL_NONE ? &signal->rooms[slot] : nullptr;
+    bool listed = room != nullptr && room->public_room != BEACON_SIGNAL_NONE;
+    if (listed && room->host == index)
+    {
+        BeaconPublicRoom* shown = &signal->public_rooms[room->public_room];
+        shown->info = info;
+        shown->published_ms = now_ms;
+        send_published(signal, index, shown, now_ms);
+        return true;
+    }
+
+    // Everything that can refuse it comes before anything changes.
+    BeaconRefusal refusal = BeaconRefusal::PUBLIC_FULL;
+    if (!listed && !public_may_open(signal, index, now_ms, &refusal))
+    {
+        refuse_publish(signal, index, &message->room, refusal, now_ms);
+        return true;
+    }
+    if (connection->room_count >= BEACON_SIGNAL_MAX_ROOMS_PER_CONNECTION && (room == nullptr || !list_has(connection, slot)))
+    {
+        refuse_publish(signal, index, &message->room, BeaconRefusal::ROOMS_PER_CONNECTION, now_ms);
+        return true;
+    }
+    if (room == nullptr && (free_slot == BEACON_SIGNAL_NONE || signal->stats.rooms >= signal->config.max_rooms))
+    {
+        refuse_publish(signal, index, &message->room, BeaconRefusal::ROOMS_FULL, now_ms);
+        return true;
+    }
+
+    BeaconPublicRoom opened;
+    if (listed)
+    {
+        // The host reconnected before its old socket timed out: the room keeps
+        // its name and its age. The guests start over with the new socket.
+        opened = signal->public_rooms[room->public_room];
+        for (uint32_t i = 0; i < BEACON_SIGNALING_MAX_PINGS; i++)
+        {
+            opened.pings[i] = BeaconPing{};
+        }
+    }
+    else
+    {
+        opened.used = 1;
+        opened.link = link;
+        opened.opened_ms = now_ms;
+        opened.pings_last_ms = now_ms;
+        opened.ping_tokens_milli = static_cast<uint64_t>(BEACON_PING_BURST) * MILLI * 60;
+        public_name_pick(signal, &link.meeting, opened.name);
+        BeaconPublicOpen* entry = &signal->public_opens[signal->public_opens_next];
+        signal->public_opens_next = (signal->public_opens_next + 1) % BEACON_PUBLIC_OPENS_KEPT;
+        memcpy(entry->source_key, connection->source_key, 16);
+        entry->at_ms = now_ms;
+        entry->used = 1;
+        signal->stats.public_opened++;
+    }
+    if (room != nullptr)
+    {
+        room_evict(signal, slot, index, now_ms);
+        free_slot = slot;   // just emptied, inside the room's window
+    }
+    opened.slot = free_slot;
+    opened.info = info;
+    opened.published_ms = now_ms;
+    memcpy(opened.source_key, connection->source_key, 16);
+    uint32_t public_index = 0;
+    while (signal->public_rooms[public_index].used != 0)
+    {
+        public_index++;     // there's a free one: public_may_open, or the one just evicted
+    }
+    signal->public_rooms[public_index] = opened;
+    signal->stats.public_rooms++;
+    room = &signal->rooms[free_slot];
+    *room = BeaconRoom{};
+    room->id = link.meeting;
+    room->used = 1;
+    room->guest_room = 1;
+    room->public_room = public_index;
+    room->host = index;
+    signal->stats.rooms++;
+    connection->rooms[connection->room_count++] = free_slot;
+    signal->stats.joins++;
+    send_published(signal, index, &signal->public_rooms[public_index], now_ms);
+    return true;
+}
+
+// Public rooms whose host stopped publishing, and pings whose time is up.
+static void public_rooms_tick(BeaconSignal* signal, uint64_t now_ms)
+{
+    for (uint32_t i = 0; i < signal->public_rooms.size(); i++)
+    {
+        BeaconPublicRoom* shown = &signal->public_rooms[i];
+        if (shown->used == 0)
+        {
+            continue;
+        }
+        BeaconRoom* room = &signal->rooms[shown->slot];
+        if (now_ms - shown->published_ms >= BEACON_PUBLISH_TTL_MS)
+        {
+            signal->stats.timeouts++;
+            uint32_t host = room->host;
+            list_remove(&signal->connections[host], shown->slot);
+            send_message(signal, host, BeaconSignalingType::LEFT, &room->id, 0, now_ms);
+            guest_room_end(signal, shown->slot, now_ms);
+            continue;
+        }
+        for (uint32_t k = 0; k < BEACON_SIGNALING_MAX_PINGS; k++)
+        {
+            BeaconPing* ping = &shown->pings[k];
+            if (ping->connection != BEACON_SIGNAL_NONE && now_ms >= ping->until_ms)
+            {
+                uint32_t visitor = ping->connection;
+                *ping = BeaconPing{};
+                list_remove(&signal->connections[visitor], shown->slot);
+                send_message(signal, visitor, BeaconSignalingType::LEFT, &room->id, 0, now_ms);
+            }
+        }
+    }
+}
+
+const BeaconPublicRoom* beacon_signal_public_room(const BeaconSignal* signal, const char* room)
+{
+    for (uint32_t i = 0; i < signal->public_rooms.size(); i++)
+    {
+        const BeaconPublicRoom* shown = &signal->public_rooms[i];
+        if (shown->used != 0 && memcmp(shown->link.room, room, BEACON_GUEST_ROOM_SIZE) == 0)
+        {
+            return shown;
+        }
+    }
+    return nullptr;
 }
 
 // SIGNAL: the whole message (`payload`, header included) goes to the other side.
@@ -988,6 +1422,15 @@ static bool handle_message(BeaconSignal* signal, uint32_t index, const uint8_t* 
             break;
         case BeaconSignalingType::GUEST_SIGNAL:
             handle_guest_signal_down(signal, index, &message, now_ms);
+            break;
+        case BeaconSignalingType::PING_SIGNAL:
+            handle_ping_signal_down(signal, index, &message, now_ms);
+            break;
+        case BeaconSignalingType::PUBLISH:
+            if (!handle_publish(signal, index, &message, now_ms))
+            {
+                return false;
+            }
             break;
         default:
             // A server-only type from a client.
@@ -1127,6 +1570,22 @@ static const char PAGE_HEADERS[] =
     "Content-Security-Policy: default-src 'none'; img-src 'self'; style-src 'self' 'unsafe-inline'; "
     "font-src 'self'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\r\n";
 
+// The public rooms' page: a script of its own, the list and the signaling
+// socket of this server, and the sites' visit counter (get-piccolo.app, only
+// on the live site).
+static const char NETPLAY_PAGE_HEADERS[] =
+    "Cache-Control: public, max-age=300\r\n"
+    "Referrer-Policy: strict-origin-when-cross-origin\r\n"
+    "Content-Security-Policy: default-src 'none'; img-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "font-src 'self'; script-src 'unsafe-inline' https://get-piccolo.app; "
+    "connect-src 'self' wss: https://get-piccolo.app; base-uri 'none'; form-action 'none'; "
+    "frame-ancestors 'none'\r\n";
+
+// Any page may read it: piccolo in the browser runs on another host.
+static const char ROOM_LIST_HEADERS[] =
+    "Cache-Control: public, max-age=5\r\n"
+    "Access-Control-Allow-Origin: *\r\n";
+
 static void http_page(BeaconSignal* signal, uint32_t index, const BeaconHttpRequest* request, uint64_t now_ms)
 {
     BeaconConnection* connection = &signal->connections[index];
@@ -1174,6 +1633,22 @@ static void http_page(BeaconSignal* signal, uint32_t index, const BeaconHttpRequ
         shown.full = beacon_seats_full(&signal->cards[card].seats);
     }
     shown.seats = seats;
+    // A public room shows what its host published (it has no card).
+    const BeaconPublicRoom* open = beacon_signal_public_room(signal, connection->route.room);
+    if (open != nullptr)
+    {
+        BeaconSeats in;
+        in.players_in = open->info.players_in;
+        in.player_seats = open->info.player_seats;
+        in.spectators_in = open->info.spectators_in;
+        in.spectator_seats = open->info.spectator_seats;
+        beacon_seats_line(&in, seats, sizeof(seats));
+        shown.full = beacon_seats_full(&in);
+        shown.title = open->info.title;
+        snprintf(description, sizeof(description),
+                 "%s plays %s on piccolo in a public room. Ask to join, and the host lets you in.", open->name,
+                 open->info.title);
+    }
     BeaconId meeting;
     beacon_guest_meeting_id(connection->route.room, &meeting);
     if (!beacon_signal_guest_room_live(signal, &meeting))
@@ -1253,6 +1728,73 @@ static void http_noise(BeaconSignal* signal, uint32_t index, const BeaconHttpReq
     connection->receive_used = 0;
 }
 
+// The page of the public rooms, the same for everybody.
+static void http_netplay_page(BeaconSignal* signal, uint32_t index, const BeaconHttpRequest* request, uint64_t now_ms)
+{
+    BeaconConnection* connection = &signal->connections[index];
+    size_t size = 0;
+    beacon_netplay_page(&size);     // its size; refill_body copies it
+    char head[1024];
+    size_t head_size =
+        beacon_http_response_head(200, "text/html; charset=utf-8", NETPLAY_PAGE_HEADERS, size, head, sizeof(head));
+    connection->send_used = 0;
+    queue_bytes(connection, reinterpret_cast<const uint8_t*>(head), head_size);
+    connection->body_kind = BeaconBodyKind::NETPLAY_PAGE;
+    connection->body_offset = 0;
+    connection->body_size = request->method == BeaconHttpMethod::HEAD ? 0 : static_cast<uint32_t>(size);
+    connection->state = BeaconConnectionState::CLOSING;
+    connection->deadline_ms = now_ms + BEACON_HTTP_SEND_MS;
+    connection->receive_used = 0;
+}
+
+// The list of public rooms, written into a page slot.
+static void http_room_list(BeaconSignal* signal, uint32_t index, const BeaconHttpRequest* request, uint64_t now_ms)
+{
+    BeaconConnection* connection = &signal->connections[index];
+    uint32_t slot = slot_take(&signal->page_used);
+    if (slot == BEACON_SIGNAL_NONE)
+    {
+        http_answer(signal, connection, 503, now_ms);
+        return;
+    }
+    uint8_t* list = signal->page_data.data() + static_cast<size_t>(slot) * BEACON_HTTP_PAGE_SIZE;
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < signal->public_rooms.size(); i++)
+    {
+        const BeaconPublicRoom* shown = &signal->public_rooms[i];
+        if (shown->used == 0)
+        {
+            continue;
+        }
+        BeaconRoomRecord record;
+        memcpy(record.room, shown->link.room, sizeof(record.room));
+        memcpy(record.token, shown->link.token, sizeof(record.token));
+        record.meeting = shown->link.meeting;
+        memcpy(record.name, shown->name, sizeof(record.name));
+        record.open_seconds = static_cast<uint32_t>((now_ms - shown->opened_ms) / 1000);
+        record.info = shown->info;
+        if (beacon_room_list_encode_record(&record,
+                                           list + BEACON_ROOM_LIST_HEAD_SIZE + count * BEACON_ROOM_RECORD_SIZE))
+        {
+            count++;
+        }
+    }
+    beacon_room_list_encode_head(count, list);
+    uint32_t size = BEACON_ROOM_LIST_HEAD_SIZE + count * BEACON_ROOM_RECORD_SIZE;
+    char head[512];
+    size_t head_size =
+        beacon_http_response_head(200, "application/octet-stream", ROOM_LIST_HEADERS, size, head, sizeof(head));
+    connection->send_used = 0;
+    queue_bytes(connection, reinterpret_cast<const uint8_t*>(head), head_size);
+    connection->body_kind = BeaconBodyKind::PAGE;
+    connection->body_index = slot;
+    connection->body_offset = 0;
+    connection->body_size = request->method == BeaconHttpMethod::HEAD ? 0 : size;
+    connection->state = BeaconConnectionState::CLOSING;
+    connection->deadline_ms = now_ms + BEACON_HTTP_SEND_MS;
+    connection->receive_used = 0;
+}
+
 // A whole seats body is in: check it, put the seats, answer. The card (if
 // any) is kept as it is.
 static void http_seats_done(BeaconSignal* signal, uint32_t index, uint64_t now_ms)
@@ -1268,7 +1810,8 @@ static void http_seats_done(BeaconSignal* signal, uint32_t index, uint64_t now_m
     }
     char room[BEACON_GUEST_ROOM_SIZE + 1];
     beacon_guest_room_from_card_key(upload.card_key, room);
-    if (memcmp(room, connection->route.room, BEACON_GUEST_ROOM_SIZE) != 0)
+    if (memcmp(room, connection->route.room, BEACON_GUEST_ROOM_SIZE) != 0 ||
+        beacon_signal_public_room(signal, room) != nullptr)
     {
         http_answer(signal, connection, 403, now_ms);
         return;
@@ -1319,7 +1862,8 @@ static void http_upload_done(BeaconSignal* signal, uint32_t index, uint64_t now_
     }
     char room[BEACON_GUEST_ROOM_SIZE + 1];
     beacon_guest_room_from_card_key(upload.card_key, room);
-    if (memcmp(room, connection->route.room, BEACON_GUEST_ROOM_SIZE) != 0)
+    if (memcmp(room, connection->route.room, BEACON_GUEST_ROOM_SIZE) != 0 ||
+        beacon_signal_public_room(signal, room) != nullptr)
     {
         release_http(signal, connection);
         http_answer(signal, connection, 403, now_ms);
@@ -1387,6 +1931,23 @@ static void http_request(BeaconSignal* signal, uint32_t index, const BeaconHttpR
 {
     BeaconConnection* connection = &signal->connections[index];
     signal->stats.http_requests++;
+    BeaconNetplayRoute netplay = BeaconNetplayRoute::PAGE;
+    if (beacon_http_netplay_route(request->target, &netplay))
+    {
+        if (request->method == BeaconHttpMethod::POST)
+        {
+            http_answer(signal, connection, 404, now_ms);
+        }
+        else if (netplay == BeaconNetplayRoute::ROOMS)
+        {
+            http_room_list(signal, index, request, now_ms);
+        }
+        else
+        {
+            http_netplay_page(signal, index, request, now_ms);
+        }
+        return;
+    }
     if (!beacon_http_join_route(request->target, &connection->route))
     {
         http_answer(signal, connection, 404, now_ms);
@@ -1417,6 +1978,12 @@ static void http_request(BeaconSignal* signal, uint32_t index, const BeaconHttpR
         if (!beacon_signal_guest_room_live(signal, &meeting))
         {
             http_answer(signal, connection, 404, now_ms);
+            return;
+        }
+        // A public room's card key is no proof: everybody can work it out.
+        if (beacon_signal_public_room(signal, connection->route.room) != nullptr)
+        {
+            http_answer(signal, connection, 403, now_ms);
             return;
         }
         // A card's body goes to an upload slot; a seats body to the
@@ -1505,6 +2072,10 @@ static void finish_handshake(BeaconSignal* signal, uint32_t index, const BeaconW
     connection->byte_tokens_milli = static_cast<uint64_t>(signal->config.byte_burst) * MILLI;
     connection->guest_joins_last_ms = now_ms;
     connection->guest_join_tokens_milli = static_cast<uint64_t>(signal->config.guest_join_burst) * MILLI * 60;
+    connection->ping_joins_last_ms = now_ms;
+    connection->ping_join_tokens_milli = static_cast<uint64_t>(BEACON_PING_JOIN_BURST) * MILLI * 60;
+    connection->publishes_last_ms = now_ms;
+    connection->publish_tokens_milli = static_cast<uint64_t>(BEACON_PUBLISH_BURST) * MILLI * 60;
     connection->room_count = 0;
 }
 
@@ -1689,6 +2260,7 @@ bool beacon_signal_open(BeaconSignal* signal, const BeaconSignalConfig* config, 
         config->messages_per_second < 1 || config->message_burst < 1 || config->bytes_per_second < 1 ||
         config->byte_burst < BEACON_WS_MAX_PAYLOAD || config->trusted_count > BEACON_SIGNAL_MAX_TRUSTED ||
         config->guest_joins_per_minute < 1 || config->guest_join_burst < 1 || config->max_cards > 4096 ||
+        config->max_public_rooms > BEACON_PUBLIC_ROOMS_LIMIT || config->max_public_rooms_per_source < 1 ||
         config->page_slots < 1 || config->page_slots > 1024 || config->upload_slots > 64)
     {
         beacon_log(BeaconLogLevel::error, "signaling: configuration out of range");
@@ -1777,6 +2349,8 @@ bool beacon_signal_open(BeaconSignal* signal, const BeaconSignalConfig* config, 
         signal->free_slots[i] = config->max_connections - 1 - i;
     }
     signal->free_count = config->max_connections;
+    signal->public_rooms.resize(config->max_public_rooms);
+    signal->public_opens.resize(BEACON_PUBLIC_OPENS_KEPT);
     signal->cards.resize(config->max_cards);
     signal->card_data.resize(static_cast<size_t>(config->max_cards) * BEACON_CARD_MAX_PNG);
     signal->page_used.resize(config->page_slots);
@@ -1919,6 +2493,7 @@ void beacon_signal_tick(BeaconSignal* signal, uint64_t now_ms)
                 break;
         }
     }
+    public_rooms_tick(signal, now_ms);
     // Cards follow their guest rooms, with a grace period for a host's
     // reconnect.
     for (uint32_t i = 0; i < signal->cards.size(); i++)
@@ -1972,10 +2547,12 @@ void beacon_signal_stats_reset(BeaconSignal* signal)
     uint32_t open = signal->stats.open;
     uint32_t rooms = signal->stats.rooms;
     uint32_t cards = signal->stats.cards;
+    uint32_t public_rooms = signal->stats.public_rooms;
     signal->stats = BeaconSignalStats{};
     signal->stats.open = open;
     signal->stats.rooms = rooms;
     signal->stats.cards = cards;
+    signal->stats.public_rooms = public_rooms;
 }
 
 uint64_t beacon_signal_pool_bytes(const BeaconSignal* signal)
@@ -1983,6 +2560,8 @@ uint64_t beacon_signal_pool_bytes(const BeaconSignal* signal)
     return static_cast<uint64_t>(signal->connections.size()) * sizeof(BeaconConnection) +
            static_cast<uint64_t>(signal->free_slots.size()) * sizeof(uint32_t) +
            static_cast<uint64_t>(signal->rooms.size()) * sizeof(BeaconRoom) +
+           static_cast<uint64_t>(signal->public_rooms.size()) * sizeof(BeaconPublicRoom) +
+           static_cast<uint64_t>(signal->public_opens.size()) * sizeof(BeaconPublicOpen) +
            static_cast<uint64_t>(signal->cards.size()) * sizeof(BeaconCard) + signal->card_data.size() +
            signal->page_used.size() + signal->page_data.size() + signal->upload_used.size() +
            signal->upload_data.size();

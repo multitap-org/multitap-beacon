@@ -1,0 +1,649 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>Public netplay rooms on piccolo</title>
+<meta name="description" content="Rooms that piccolo players have opened to everybody. Pick one, ask to join, and the host lets you in.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="piccolo">
+<meta property="og:title" content="Public netplay rooms">
+<meta property="og:description" content="Rooms that piccolo players have opened to everybody. Pick one, ask to join, and the host lets you in.">
+<meta name="theme-color" content="#1A2840">
+<link rel="icon" href="/status/_site/v1/img/piccolo-icon-small.svg" type="image/svg+xml">
+<!-- The sites' shared look: the status page's copy on this same server. -->
+<link rel="stylesheet" href="/status/_site/v1/site.css">
+<style>
+  main.wrap { padding-top: 40px; padding-bottom: 48px; display: grid; gap: 24px; }
+  main.wrap > * { min-width: 0; }
+  h1 { margin: 0; }
+  .lede { margin: -8px 0 0; color: var(--muted); max-width: 72ch; }
+  .bar { display: flex; align-items: center; justify-content: space-between; gap: 10px 20px; flex-wrap: wrap; }
+  .bar p { margin: 0; color: var(--muted); }
+  .btn.sm { min-height: 0; padding: 5px 12px; font-size: 12px; box-shadow: 3px 3px 0 var(--shadow); white-space: nowrap; }
+  .btn.sm:hover { box-shadow: 1px 1px 0 var(--shadow); }
+  .btn[disabled], .btn[disabled]:hover { opacity: 0.5; cursor: not-allowed; transform: none; box-shadow: 3px 3px 0 var(--shadow); }
+  .note { padding: 20px 22px; }
+  .note p { margin: 0; color: var(--muted); }
+  .fine { margin: 0; font-size: 0.85em; color: var(--muted); max-width: 80ch; }
+  table.rooms td { padding-top: 12px; padding-bottom: 12px; vertical-align: middle; }
+  table.rooms td.host { font-weight: 700; }
+  /* Titles come from strangers: they wrap, and never push the table around. */
+  table.rooms td.game { width: 100%; min-width: 14ch; white-space: normal; overflow-wrap: anywhere; }
+  table.rooms td.core { white-space: normal; overflow-wrap: anywhere; min-width: 10ch; }
+  table.rooms td.ping { font-variant-numeric: tabular-nums; color: var(--muted); }
+  table.rooms td.ping.known { color: var(--text); }
+  table.rooms bdi { unicode-bidi: isolate; }
+  table.rooms tr.full td:not(.acts) { opacity: 0.55; }
+  .acts-row { display: flex; gap: 10px; }
+  /* A phone: each room is a block of its own, with the column names inside. */
+  @media (max-width: 860px) {
+    table.rooms, table.rooms tbody, table.rooms tr { display: block; }
+    table.rooms thead { display: none; }
+    table.rooms tr { padding: 16px 18px; }
+    table.rooms tr + tr { border-top: 2px solid var(--shadow); }
+    table.rooms tr + tr td { border-top: 0; }
+    table.rooms td, table.rooms td.game { display: flex; gap: 12px; width: auto; min-width: 0; padding: 2px 0; }
+    table.rooms td::before { content: attr(data-label); flex: none; width: 64px; color: var(--muted); font-weight: 400; }
+    table.rooms td.acts { padding-top: 12px; }
+    table.rooms td.acts::before { display: none; }
+    .acts-row { flex-wrap: wrap; }
+  }
+</style>
+</head>
+<body data-site="netplay">
+<!-- sites-header (tools/sync-snippets.sh) -->
+<!-- /sites-header -->
+<main class="wrap">
+  <h1>Public netplay rooms</h1>
+  <p class="lede">Anyone can ask to join these rooms, and the host accepts each guest. Each room gets a made-up name,
+    so no device name or account shows here.</p>
+  <div class="bar">
+    <p id="count" role="status">Loading the rooms…</p>
+    <button class="btn sm" id="refresh" type="button">Refresh</button>
+  </div>
+  <div class="panel table-wrap" id="list" hidden>
+    <table class="listing rooms">
+      <thead><tr><th>Host</th><th>Game</th><th>Core</th><th>Mode</th><th>Seats</th><th>Ping</th>
+        <th><span class="visually-hidden">Join</span></th></tr></thead>
+      <tbody id="rooms"></tbody>
+    </table>
+  </div>
+  <section class="panel note" id="empty" hidden>
+    <p>No public rooms are open right now. When a host makes a room public in piccolo, it shows up here.</p>
+  </section>
+  <section class="panel note" id="failed" hidden>
+    <p>The list couldn't be loaded. This page tries again on its own.</p>
+  </section>
+  <noscript><section class="panel note"><p>This page needs JavaScript to show the rooms.</p></section></noscript>
+  <p class="fine">In a LINK or ROLLBACK room, each player runs the game on their own device with their own copy of it.
+    In a STREAM room, the host's device runs the game and sends you the picture.</p>
+  <p class="fine">The ping is measured from your device to the host's over a short direct connection, so the two
+    devices see each other's internet address, the same as when you join. The beacon only introduces them. It never
+    relays a game.</p>
+</main>
+<!-- sites-footer (tools/sync-snippets.sh) -->
+<!-- /sites-footer -->
+<script>
+"use strict";
+// The public rooms (PROTOCOL.md of multitap-beacon, "Public rooms"): reads
+// /netplay/rooms, shows it, and measures the latency to each host. Titles and
+// core names were written by strangers: they only ever go into textContent.
+
+const PICCOLETTO_WEB = "https://get-piccolo.app/play/piccoletto/";
+const PICCOLO_WEB = "https://get-piccolo.app/play/";   // + <core id>/
+const DEFAULT_BEACON = "beacon.get-piccolo.app";       // any other travels with the link
+const STUN_PORT = 55430;
+const REFRESH_MS = 15000;
+
+// ---- The list -------------------------------------------------------------
+
+const HEAD_SIZE = 16;
+const RECORD_MIN = 600;
+const RECORD_MAX = 2048;
+const MAX_RECORDS = 256;
+const MODES = ["STREAM", "LINK", "ROLLBACK"];
+
+const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+// A text padded with zeros. Throws if it isn't one.
+function readText(bytes, offset, size) {
+  let end = offset;
+  while (end < offset + size && bytes[end] !== 0) {
+    end++;
+  }
+  for (let i = end; i < offset + size; i++) {
+    if (bytes[i] !== 0) {
+      throw new Error("a text goes on after its end");
+    }
+  }
+  return decoder.decode(bytes.subarray(offset, end));
+}
+
+// One record, or null if it breaks a rule (the others are still good).
+function readRecord(bytes, view, at) {
+  try {
+    const room = { room: readText(bytes, at, 13), token: readText(bytes, at + 13, 26),
+                   meeting: bytes.slice(at + 40, at + 56), name: readText(bytes, at + 56, 32),
+                   seconds: view.getUint32(at + 88, true) };
+    const info = at + 96;
+    room.mode = MODES[bytes[info]];
+    room.playersIn = bytes[info + 1];
+    room.playerSeats = bytes[info + 2];
+    room.spectatorsIn = bytes[info + 3];
+    room.spectatorSeats = bytes[info + 4];
+    room.title = readText(bytes, info + 8, 64);
+    room.system = readText(bytes, info + 72, 32);
+    room.coreName = readText(bytes, info + 104, 64);
+    room.coreVersion = readText(bytes, info + 168, 64);
+    room.coreId = readText(bytes, info + 296, 32);
+    const good = /^[a-z2-7]{13}$/.test(room.room) && /^[a-z2-7]{26}$/.test(room.token) &&
+      room.mode !== undefined && room.name !== "" && room.title !== "" && room.coreName !== "" &&
+      /^[a-z0-9_-]{0,32}$/.test(room.coreId) &&
+      room.playersIn <= room.playerSeats && room.spectatorsIn <= room.spectatorSeats;
+    return good ? room : null;
+  } catch (error) {
+    return null;
+  }
+}
+
+function readList(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+  if (bytes.length < HEAD_SIZE || view.getUint32(0, false) !== 0x4D544252 || bytes[4] !== 1) {   // "MTBR"
+    throw new Error("not a list of rooms");
+  }
+  const size = view.getUint16(6, true);
+  const count = view.getUint16(8, true);
+  if (size < RECORD_MIN || size > RECORD_MAX || size % 4 !== 0 || count > MAX_RECORDS ||
+      bytes.length !== HEAD_SIZE + size * count) {
+    throw new Error("a list of another size");
+  }
+  const rooms = [];
+  for (let i = 0; i < count; i++) {
+    const room = readRecord(bytes, view, HEAD_SIZE + i * size);
+    if (room !== null) {
+      rooms.push(room);
+    }
+  }
+  return rooms;
+}
+
+// ---- The table ------------------------------------------------------------
+
+const rows = new Map();     // room -> {row, ping cell, …}: rows stay put between refreshes
+const pings = new Map();    // room -> {state: "waiting" | "known" | "none", ms, at}
+let shownRooms = [];
+
+function seatsText(room) {
+  const players = room.playerSeats - room.playersIn;
+  const spectators = room.spectatorSeats - room.spectatorsIn;
+  if (players > 0) {
+    return players + " free";
+  }
+  return spectators > 0 ? spectators + " to watch" : "Full";
+}
+
+function isFull(room) {
+  return room.playersIn >= room.playerSeats && room.spectatorsIn >= room.spectatorSeats;
+}
+
+function cell(row, className, label, text) {
+  const td = document.createElement("td");
+  td.className = className;
+  td.dataset.label = label;
+  const bdi = document.createElement("bdi");
+  bdi.textContent = text;
+  td.append(bdi);
+  row.append(td);
+  return td;
+}
+
+function button(text, href, primary) {
+  const a = document.createElement("a");
+  a.className = primary ? "btn sm primary" : "btn sm";
+  a.textContent = text;
+  a.href = href;
+  return a;
+}
+
+function actions(room) {
+  const line = document.createElement("div");
+  line.className = "acts-row";
+  if (isFull(room)) {
+    const none = document.createElement("button");
+    none.className = "btn sm";
+    none.type = "button";
+    none.disabled = true;
+    none.textContent = "No free seat";
+    line.append(none);
+    return line;
+  }
+  const beacon = location.host === DEFAULT_BEACON ? "" : "&b=" + encodeURIComponent(location.host);
+  if (room.mode === "STREAM") {
+    line.append(button("Join with piccoletto", PICCOLETTO_WEB + "#join=" + room.room + "." + room.token + beacon, true));
+    return line;
+  }
+  // piccolo reads the beacon as it is (letters, digits, '-', '.', ':').
+  const plain = location.host === DEFAULT_BEACON ? "" : "&b=" + location.host;
+  if (room.coreId !== "") {
+    line.append(button("Play in the browser",
+                       PICCOLO_WEB + room.coreId + "/#join=" + room.room + "." + room.token + plain, true));
+  }
+  if (!/iPhone|iPad|iPod/i.test(navigator.userAgent)) {   // no piccolo for iOS
+    line.append(button("Open in piccolo", "piccolo://join/" + room.room + "#" + room.token + plain, room.coreId === ""));
+  }
+  return line;
+}
+
+function showPing(room) {
+  const row = rows.get(room);
+  if (row === undefined) {
+    return;
+  }
+  const ping = pings.get(room);
+  const state = ping === undefined ? "waiting" : ping.state;
+  const text = row.ping.firstChild;
+  row.ping.classList.toggle("known", state === "known");
+  row.ping.title = state === "none" ?
+    "Your device and the host's couldn't reach each other directly, so joining may not work either." : "";
+  text.textContent = state === "known" ? Math.max(1, Math.round(ping.ms)) + " ms" :
+    state === "none" ? "No answer" : "…";
+}
+
+// A room's row, made again only when what it shows changed (a button keeps
+// its focus between refreshes).
+function rowFor(room) {
+  const shown = JSON.stringify([room.token, room.name, room.mode, room.playersIn, room.playerSeats, room.spectatorsIn,
+                                room.spectatorSeats, room.title, room.system, room.coreName, room.coreVersion,
+                                room.coreId]);
+  const old = rows.get(room.room);
+  if (old !== undefined && old.shown === shown) {
+    return old.row;
+  }
+  const row = document.createElement("tr");
+  row.classList.toggle("full", isFull(room));
+  cell(row, "host", "Host", room.name);
+  cell(row, "game", "Game", room.title).title = room.system;
+  cell(row, "core", "Core", room.coreName).title = room.coreVersion;
+  cell(row, "mode", "Mode", room.mode);
+  cell(row, "seats", "Seats", seatsText(room));
+  const ping = cell(row, "ping", "Ping", "");
+  const last = document.createElement("td");
+  last.className = "acts";
+  last.append(actions(room));
+  row.append(last);
+  rows.set(room.room, { row: row, ping: ping, shown: shown });
+  showPing(room.room);
+  return row;
+}
+
+function showRooms(rooms) {
+  // Rooms with a free seat first, the newest first.
+  rooms.sort(function (a, b) {
+    return (isFull(a) - isFull(b)) || (a.seconds - b.seconds) || (a.name < b.name ? -1 : 1);
+  });
+  shownRooms = rooms;
+  const here = new Set(rooms.map(function (room) { return room.room; }));
+  for (const room of rows.keys()) {
+    if (!here.has(room)) {
+      rows.delete(room);
+      pings.delete(room);
+    }
+  }
+  const body = document.getElementById("rooms");
+  const wanted = rooms.map(rowFor);
+  if (wanted.length !== body.children.length || wanted.some(function (row, i) { return body.children[i] !== row; })) {
+    body.replaceChildren(...wanted);
+  }
+  document.getElementById("list").hidden = rooms.length === 0;
+  document.getElementById("empty").hidden = rooms.length !== 0;
+  document.getElementById("failed").hidden = true;
+  document.getElementById("count").textContent = rooms.length === 1 ? "1 room is open." : rooms.length + " rooms are open.";
+}
+
+let loading = false;
+
+async function load() {
+  if (loading) {
+    return;
+  }
+  loading = true;
+  try {
+    const answer = await fetch("/netplay/rooms");
+    if (!answer.ok) {
+      throw new Error("HTTP " + answer.status);
+    }
+    showRooms(readList(await answer.arrayBuffer()));
+    pinger.start(shownRooms);
+  } catch (error) {
+    // What's on screen stays: a list a minute old beats none.
+    if (shownRooms.length === 0) {
+      document.getElementById("list").hidden = true;
+      document.getElementById("empty").hidden = true;
+      document.getElementById("failed").hidden = false;
+      document.getElementById("count").textContent = "";
+    }
+  }
+  loading = false;
+}
+
+// ---- The ping -------------------------------------------------------------
+// A visitor's JOIN (role 5) in the room, an offer with one data channel, up
+// to five messages of 8 bytes that the host sends back, and the median.
+
+const PING_ROLE = 5;
+const JOIN = 16, JOINED = 17, LEAVE = 18, LEFT = 20, SIGNAL = 21, NOT_FOUND = 22, REFUSED = 23;
+const PINGS_AT_ONCE = 4;
+const PINGS_AT_FIRST = 12;      // then one every PING_PACE_MS: the beacon takes 60 a minute from a socket
+const PING_PACE_MS = 1100;
+const PING_MESSAGES = 5;
+const PING_LOST_MS = 1000;
+const PING_TIMEOUT_MS = 9000;   // the beacon ends it at 10 s
+const GATHER_MS = 1000;         // candidates found this soon go inside the offer
+const MAX_BLOB = 4092;
+
+const encoder = new TextEncoder();
+
+function hex(bytes) {
+  return Array.from(bytes, function (b) { return b.toString(16).padStart(2, "0"); }).join("");
+}
+
+function median(values) {
+  const sorted = values.slice().sort(function (a, b) { return a - b; });
+  return sorted[Math.floor(sorted.length / 2)];
+}
+
+const pinger = {
+  socket: null,
+  waiting: [],
+  active: new Map(),    // meeting id in hex -> ping
+  tokens: PINGS_AT_FIRST,
+  tokensAt: 0,
+  timer: 0,
+
+  // Rooms not measured yet join the queue.
+  start: function (rooms) {
+    if (typeof RTCPeerConnection === "undefined" || document.hidden) {
+      return;
+    }
+    for (const room of rooms) {
+      const key = hex(room.meeting);
+      if (!pings.has(room.room) && !pinger.active.has(key) &&
+          !pinger.waiting.some(function (other) { return other.room === room.room; })) {
+        pinger.waiting.push(room);
+      }
+    }
+    pinger.next();
+  },
+
+  next: function () {
+    const now = performance.now();
+    pinger.tokens = Math.min(PINGS_AT_FIRST, pinger.tokens + (now - pinger.tokensAt) / PING_PACE_MS);
+    pinger.tokensAt = now;
+    if (pinger.waiting.length === 0) {
+      if (pinger.active.size === 0) {
+        pinger.close();
+      }
+      return;
+    }
+    if (pinger.socket === null) {
+      pinger.open();
+      return;
+    }
+    if (pinger.socket.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    while (pinger.waiting.length > 0 && pinger.active.size < PINGS_AT_ONCE && pinger.tokens >= 1) {
+      const room = pinger.waiting.shift();
+      if (rows.has(room.room)) {     // still listed
+        pinger.tokens -= 1;
+        pinger.begin(room);
+      }
+    }
+    if (pinger.waiting.length > 0 && pinger.timer === 0) {
+      pinger.timer = setTimeout(function () {
+        pinger.timer = 0;
+        pinger.next();
+      }, PING_PACE_MS);
+    }
+  },
+
+  open: function () {
+    const url = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/signal";
+    const socket = new WebSocket(url, "multitap-beacon.1");
+    socket.binaryType = "arraybuffer";
+    pinger.socket = socket;
+    socket.onopen = pinger.next;
+    socket.onmessage = function (event) {
+      if (event.data instanceof ArrayBuffer) {
+        pinger.message(new Uint8Array(event.data));
+      }
+    };
+    socket.onclose = function () {
+      if (pinger.socket === socket) {
+        // The next refresh tries again.
+        pinger.socket = null;
+        pinger.waiting = [];
+        for (const ping of Array.from(pinger.active.values())) {
+          pinger.end(ping, false);
+        }
+      }
+    };
+  },
+
+  close: function () {
+    const socket = pinger.socket;
+    pinger.socket = null;
+    if (socket !== null) {
+      socket.close();
+    }
+  },
+
+  send: function (type, meeting, rest) {
+    if (pinger.socket === null || pinger.socket.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    const message = new Uint8Array(24 + rest.length);
+    message.set([0x4D, 0x54, 0x42, 0x43, 1, type, 0, 0]);   // "MTBC", version 1
+    message.set(meeting, 8);
+    message.set(rest, 24);
+    pinger.socket.send(message);
+  },
+
+  sendBlob: function (ping, tag, first, second) {
+    const blob = encoder.encode(tag + first + "\0" + second);
+    if (blob.length <= MAX_BLOB) {
+      pinger.send(SIGNAL, ping.room.meeting, blob);
+    }
+  },
+
+  begin: function (room) {
+    const connection = new RTCPeerConnection({ iceServers: [{ urls: "stun:" + location.hostname + ":" + STUN_PORT }] });
+    const ping = { room: room, key: hex(room.meeting), connection: connection, channel: null, joined: false,
+                   offered: false, early: [], times: [], sent: 0, sentAt: 0, sentBytes: null, lost: 0, limit: 0,
+                   gathered: null, remote: false };
+    pinger.active.set(ping.key, ping);
+    ping.channel = connection.createDataChannel("ping", { negotiated: true, id: 1, ordered: false, maxRetransmits: 0 });
+    ping.channel.binaryType = "arraybuffer";
+    ping.channel.onopen = function () { pinger.ask(ping); };
+    ping.channel.onmessage = function (event) { pinger.echo(ping, event.data); };
+    connection.onicecandidate = function (event) {
+      if (event.candidate === null) {
+        if (ping.gathered !== null) {
+          ping.gathered();
+        }
+      } else if (ping.offered && event.candidate.candidate !== "") {
+        pinger.sendBlob(ping, "c", event.candidate.sdpMid || "0", event.candidate.candidate);
+      }
+    };
+    connection.onconnectionstatechange = function () {
+      if (connection.connectionState === "failed") {
+        pinger.end(ping, true);
+      }
+    };
+    pinger.offer(ping);
+  },
+
+  // The candidates are gathered before the JOIN: the ten seconds in the room
+  // are for connecting, and the offer takes them all in one message.
+  offer: async function (ping) {
+    try {
+      await ping.connection.setLocalDescription(await ping.connection.createOffer());
+      if (ping.connection.iceGatheringState !== "complete") {
+        await new Promise(function (resolve) {
+          ping.gathered = resolve;
+          setTimeout(resolve, GATHER_MS);
+        });
+      }
+    } catch (error) {
+      pinger.end(ping, true);
+      return;
+    }
+    if (pinger.active.get(ping.key) !== ping) {
+      return;
+    }
+    ping.limit = setTimeout(function () { pinger.end(ping, true); }, PING_TIMEOUT_MS);
+    ping.joined = true;
+    pinger.send(JOIN, ping.room.meeting, new Uint8Array([PING_ROLE, 0, 0, 0]));
+  },
+
+  message: function (bytes) {
+    if (bytes.length < 24 || bytes[0] !== 0x4D || bytes[1] !== 0x54 || bytes[2] !== 0x42 || bytes[3] !== 0x43 ||
+        bytes[4] !== 1) {
+      return;
+    }
+    const ping = pinger.active.get(hex(bytes.subarray(8, 24)));
+    if (ping === undefined || !ping.joined) {
+      return;
+    }
+    const type = bytes[5];
+    if (type === JOINED && !ping.offered) {
+      ping.offered = true;
+      pinger.sendBlob(ping, "d", "offer", ping.connection.localDescription.sdp);
+    } else if (type === SIGNAL) {
+      pinger.signal(ping, bytes.subarray(24));
+    } else if (type === REFUSED) {
+      ping.joined = false;
+      pinger.end(ping, false);      // too many at once: the next refresh asks again
+    } else if (type === NOT_FOUND || type === LEFT) {
+      ping.joined = false;
+      pinger.end(ping, true);
+    }
+  },
+
+  signal: async function (ping, blob) {
+    let text = "";
+    try {
+      text = decoder.decode(blob);
+    } catch (error) {
+      return;
+    }
+    const cut = text.indexOf("\0");
+    if (cut < 0) {
+      return;
+    }
+    const first = text.slice(1, cut);
+    const second = text.slice(cut + 1);
+    try {
+      if (text[0] === "d" && first === "answer" && !ping.remote) {
+        ping.remote = true;
+        await ping.connection.setRemoteDescription({ type: "answer", sdp: second });
+        for (const candidate of ping.early.splice(0)) {
+          await ping.connection.addIceCandidate(candidate);
+        }
+      } else if (text[0] === "c") {
+        const candidate = { candidate: second, sdpMid: first };
+        if (ping.connection.remoteDescription === null) {
+          if (ping.early.length < 32) {
+            ping.early.push(candidate);
+          }
+        } else {
+          await ping.connection.addIceCandidate(candidate);
+        }
+      }
+    } catch (error) {
+      // An answer or a candidate this browser doesn't take: the time limit ends the ping.
+    }
+  },
+
+  ask: function (ping) {
+    if (pinger.active.get(ping.key) !== ping || ping.channel.readyState !== "open") {
+      return;
+    }
+    if (ping.sent >= PING_MESSAGES) {
+      pinger.end(ping, true);
+      return;
+    }
+    ping.sentBytes = crypto.getRandomValues(new Uint8Array(8));
+    ping.sent++;
+    ping.sentAt = performance.now();
+    ping.channel.send(ping.sentBytes);
+    ping.lost = setTimeout(function () { pinger.ask(ping); }, PING_LOST_MS);
+  },
+
+  echo: function (ping, data) {
+    if (!(data instanceof ArrayBuffer) || ping.sentBytes === null || hex(new Uint8Array(data)) !== hex(ping.sentBytes)) {
+      return;       // late, or not ours
+    }
+    ping.times.push(performance.now() - ping.sentAt);
+    ping.sentBytes = null;
+    clearTimeout(ping.lost);
+    pinger.ask(ping);
+  },
+
+  // `final`: what came out of it stays until the page asks again.
+  end: function (ping, final) {
+    if (pinger.active.get(ping.key) !== ping) {
+      return;
+    }
+    pinger.active.delete(ping.key);
+    clearTimeout(ping.limit);
+    clearTimeout(ping.lost);
+    ping.connection.onconnectionstatechange = null;
+    ping.connection.onicecandidate = null;
+    ping.connection.close();
+    if (ping.joined) {
+      pinger.send(LEAVE, ping.room.meeting, new Uint8Array(0));
+    }
+    if (rows.has(ping.room.room)) {
+      if (ping.times.length > 0) {
+        pings.set(ping.room.room, { state: "known", ms: median(ping.times) });
+      } else if (final) {
+        pings.set(ping.room.room, { state: "none", ms: 0 });
+      }
+      showPing(ping.room.room);
+    }
+    pinger.next();
+  },
+};
+
+// ---- Start ----------------------------------------------------------------
+
+const REFRESH_REST_MS = 5000;   // the list is cached for as long
+
+document.getElementById("refresh").addEventListener("click", function () {
+  const refresh = document.getElementById("refresh");
+  refresh.disabled = true;
+  setTimeout(function () { refresh.disabled = false; }, REFRESH_REST_MS);
+  pings.clear();
+  for (const room of rows.keys()) {
+    showPing(room);
+  }
+  load();
+});
+document.addEventListener("visibilitychange", function () {
+  if (!document.hidden) {
+    load();
+  }
+});
+setInterval(function () {
+  if (!document.hidden) {
+    load();
+  }
+}, REFRESH_MS);
+load();
+</script>
+</body>
+</html>

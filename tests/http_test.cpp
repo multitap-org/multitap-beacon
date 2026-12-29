@@ -3,6 +3,7 @@
 // the page.
 
 #include "beacon_http.h"
+#include "beacon_room_names.h"
 
 #include <cstdio>
 #include <cstring>
@@ -116,6 +117,27 @@ static void test_routes()
     }
 }
 
+static void test_netplay_routes()
+{
+    BeaconNetplayRoute route = BeaconNetplayRoute::ROOMS;
+    check(beacon_http_netplay_route("/netplay/", &route) && route == BeaconNetplayRoute::PAGE, "the rooms' page");
+    check(beacon_http_netplay_route("/netplay?a=1", &route) && route == BeaconNetplayRoute::PAGE,
+          "without its slash, with a query");
+    check(beacon_http_netplay_route("/netplay/rooms?x", &route) && route == BeaconNetplayRoute::ROOMS, "the list");
+    const char* bad[] = {"/", "/netpla", "/netplayx", "/netplay/x", "/netplay/rooms/", "/netplay/room", "/netplay//",
+                         "/status/", "/join/netplay"};
+    for (const char* target : bad)
+    {
+        check(!beacon_http_netplay_route(target, &route), "not a netplay route");
+    }
+    size_t size = 0;
+    const char* page = reinterpret_cast<const char*>(beacon_netplay_page(&size));
+    std::string text(page, size);
+    check(text.find("<h1>Public netplay rooms</h1>") != std::string::npos &&
+              text.find("</html>") != std::string::npos && text.find("innerHTML") == std::string::npos,
+          "the rooms' page is whole, and never writes HTML from a title");
+}
+
 static void hex_to_bytes(const char* hex, uint8_t* out, size_t size)
 {
     for (size_t i = 0; i < size; i++)
@@ -146,6 +168,49 @@ static void test_derivations()
     }
     beacon_guest_room_from_card_key(card_key, room);
     check(strcmp(room, "4ecvcngq5gk2z") == 0, "the room from key 0..31 (vector)");
+}
+
+static void test_public_link()
+{
+    // Owner key 0..31.
+    uint8_t owner_key[BEACON_OWNER_KEY_SIZE];
+    for (uint32_t i = 0; i < sizeof(owner_key); i++)
+    {
+        owner_key[i] = static_cast<uint8_t>(i);
+    }
+    BeaconPublicLink link;
+    beacon_public_link_from_owner_key(owner_key, &link);
+    uint8_t meeting[16];
+    hex_to_bytes("9b307e22c7c454c6cb0979d377152aeb", meeting, 16);
+    check(strcmp(link.token, "ahi72vccru7tqnl2245as7u6h2") == 0 && strcmp(link.room, "sofljfzk2jd3q") == 0 &&
+              memcmp(link.meeting.bytes, meeting, 16) == 0,
+          "the public link from the owner key (vector)");
+}
+
+static void test_room_names()
+{
+    std::vector<std::string> names;
+    char name[BEACON_ROOM_MAX_NAME + 1];
+    bool shaped = true;
+    for (uint32_t i = 0; i < beacon_room_name_count(); i++)
+    {
+        beacon_room_name(i, name);
+        const char* space = strchr(name, ' ');
+        shaped = shaped && space != nullptr && space[1] == name[0] && strlen(name) < BEACON_ROOM_MAX_NAME &&
+                 beacon_room_text_allowed(name);
+        for (const std::string& other : names)
+        {
+            shaped = shaped && other != name;
+        }
+        names.push_back(name);
+    }
+    check(shaped && names.size() >= 500, "the names: two words, one initial, no two alike");
+    beacon_room_name(beacon_room_name_count(), name);
+    check(names[0] == name, "a number past the end goes round");
+    BeaconId meeting;
+    meeting.bytes[0] = 0xff;
+    meeting.bytes[2] = 0xff;
+    check(beacon_room_name_first(&meeting) == 0xff00ffu % beacon_room_name_count(), "where a room starts");
 }
 
 // A minimal PNG head: signature + IHDR (the rest isn't read).
@@ -352,7 +417,10 @@ int main()
 {
     test_requests();
     test_routes();
+    test_netplay_routes();
     test_derivations();
+    test_public_link();
+    test_room_names();
     test_cards();
     test_seats();
     test_page();

@@ -81,6 +81,10 @@ static void print_usage(FILE* out)
             "                            signaling connections from one IPv4 address or IPv6 /64 (default %" PRIu32 ")\n"
             "  --max-cards N             guest link cards kept in memory, 256 KiB each, 0 = no cards\n"
             "                            (default %" PRIu32 ")\n"
+            "  --max-public-rooms N      public rooms on the list at once, 0 = no public rooms (default %" PRIu32 ",\n"
+            "                            %" PRIu32 " at most)\n"
+            "  --max-public-rooms-per-source N\n"
+            "                            public rooms from one IPv4 address or IPv6 /64 (default %" PRIu32 ")\n"
             "  --public-url URL          scheme and host for the guest links' absolute URLs, e.g.\n"
             "                            https://beacon.example (default: https:// + the request's Host)\n"
             "  --trusted-proxy IP[/N]    a proxy whose X-Forwarded-For is believed, e.g. a Docker network\n"
@@ -99,7 +103,8 @@ static void print_usage(FILE* out)
             defaults.max_entries, defaults.max_sources, defaults.max_ids_per_source, defaults.rate_per_second,
             defaults.burst, defaults.overflow_rate_per_second, static_cast<unsigned>(DEFAULT_SIGNAL_PORT),
             signal_defaults.max_connections, signal_defaults.max_rooms, signal_defaults.max_connections_per_source,
-            signal_defaults.max_cards);
+            signal_defaults.max_cards, signal_defaults.max_public_rooms, BEACON_PUBLIC_ROOMS_LIMIT,
+            signal_defaults.max_public_rooms_per_source);
 }
 
 // A decimal number in [min, max], nothing else.
@@ -256,6 +261,21 @@ static int parse_options(int argc, char** argv, Options* options)
                 return 1;
             }
         }
+        else if (strcmp(name, "--max-public-rooms") == 0)
+        {
+            if (!parse_number(name, value, 0, BEACON_PUBLIC_ROOMS_LIMIT, &options->signal_config.max_public_rooms))
+            {
+                return 1;
+            }
+        }
+        else if (strcmp(name, "--max-public-rooms-per-source") == 0)
+        {
+            if (!parse_number(name, value, 1, BEACON_PUBLIC_ROOMS_LIMIT,
+                              &options->signal_config.max_public_rooms_per_source))
+            {
+                return 1;
+            }
+        }
         else if (strcmp(name, "--public-url") == 0)
         {
             // Repeated in pages as is: only a plain http(s) origin.
@@ -395,6 +415,10 @@ static void log_signal_stats(BeaconSignal* signal, uint32_t seconds)
                seconds, s->accepted, s->refused_full, s->refused_source, s->handshakes, s->bad_handshakes, s->joins,
                s->replaced, s->refused_rooms, s->signals, s->not_found, s->rate_limited, s->protocol_errors,
                s->timeouts, s->slow_readers, s->open, s->rooms);
+    beacon_log(BeaconLogLevel::info,
+               "public rooms, last %" PRIu32 " s: %" PRIu64 " opened, %" PRIu64 " refused, %" PRIu64 " pings (%" PRIu64
+               " refused); now %" PRIu32 " listed",
+               seconds, s->public_opened, s->publishes_refused, s->pings, s->pings_refused, s->public_rooms);
     beacon_signal_stats_reset(signal);
 }
 

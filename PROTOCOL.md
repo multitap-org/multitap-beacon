@@ -344,7 +344,8 @@ every 20 s, and at once when what the room shows changes (somebody joins or leav
 
 - **Text rules.** Broken UTF-8, a control character, a byte after the padding starts, or a value outside its
   field's alphabet isn't a PUBLISH at all (1002). What well-formed text may not say gets REFUSED 8: characters
-  nobody sees or that turn the text around (zero width, bidirectional controls, blanks other than a space),
+  nobody sees or that turn the text around (zero width, bidirectional controls, private use, blanks other than
+  the space and the ideographic space),
   more than two combining marks in a row, a space at either end, `://`, `www.`, and a word with a dot
   followed by a slash (`example.com/x`). Pages and Discord show texts as plain text whatever they say.
 - **Host check** = BLAKE2b-256("multitap public host v1" || meeting id || the host's static public key, the

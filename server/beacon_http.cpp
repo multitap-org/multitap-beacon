@@ -1,9 +1,10 @@
-// beacon_http: see beacon_http.h and PROTOCOL.md ("Guest links").
+// beacon_http: see beacon_http.h and PROTOCOL.md ("Guest links", "Public rooms").
 
 #include "beacon_http.h"
 
 #include "beacon_join_noise.h"
 #include "beacon_join_page.h"
+#include "beacon_netplay_page.h"
 
 #include <monocypher.h>
 
@@ -405,6 +406,22 @@ bool beacon_http_join_route(const char* target, BeaconJoinRoute* out)
     return false;
 }
 
+bool beacon_http_netplay_route(const char* target, BeaconNetplayRoute* out)
+{
+    *out = BeaconNetplayRoute::PAGE;
+    size_t size = strcspn(target, "?");
+    if ((size == 8 && strncmp(target, "/netplay", 8) == 0) || (size == 9 && strncmp(target, "/netplay/", 9) == 0))
+    {
+        return true;
+    }
+    if (size == 14 && strncmp(target, "/netplay/rooms", 14) == 0)
+    {
+        *out = BeaconNetplayRoute::ROOMS;
+        return true;
+    }
+    return false;
+}
+
 // ---------------------------------------------------------------------------
 // The derivations (PROTOCOL.md "Guest links"; frontends-common's net_guest
 // computes the same, with the same test vectors)
@@ -447,6 +464,27 @@ void beacon_guest_meeting_id(const char room[BEACON_GUEST_ROOM_SIZE], BeaconId* 
     crypto_blake2b_final(&ctx, out->bytes);
 }
 
+void beacon_public_link_from_owner_key(const uint8_t owner_key[BEACON_OWNER_KEY_SIZE], BeaconPublicLink* out)
+{
+    *out = BeaconPublicLink{};
+    static const char TOKEN_PREFIX[] = "multitap public room v1";
+    static const char CARD_PREFIX[] = "multitap guest card v1";
+    uint8_t hash[32];
+    crypto_blake2b_ctx ctx;
+    crypto_blake2b_init(&ctx, sizeof(hash));
+    crypto_blake2b_update(&ctx, reinterpret_cast<const uint8_t*>(TOKEN_PREFIX), sizeof(TOKEN_PREFIX) - 1);
+    crypto_blake2b_update(&ctx, owner_key, BEACON_OWNER_KEY_SIZE);
+    crypto_blake2b_final(&ctx, hash);
+    base32_chars(hash, BEACON_LINK_TOKEN_SIZE, out->token);
+    uint8_t card_key[BEACON_GUEST_CARD_KEY_SIZE];
+    crypto_blake2b_init(&ctx, sizeof(card_key));
+    crypto_blake2b_update(&ctx, reinterpret_cast<const uint8_t*>(CARD_PREFIX), sizeof(CARD_PREFIX) - 1);
+    crypto_blake2b_update(&ctx, reinterpret_cast<const uint8_t*>(out->token), BEACON_LINK_TOKEN_SIZE);
+    crypto_blake2b_final(&ctx, card_key);
+    beacon_guest_room_from_card_key(card_key, out->room);
+    beacon_guest_meeting_id(out->room, &out->meeting);
+}
+
 // ---------------------------------------------------------------------------
 // Cards
 // ---------------------------------------------------------------------------
@@ -471,67 +509,6 @@ bool beacon_png_size(const uint8_t* data, size_t size, uint32_t* width, uint32_t
     return true;
 }
 
-// Valid UTF-8 (no overlongs, no surrogates, at most U+10FFFF) with no control
-// characters (C0, DEL, C1).
-static bool valid_title(const uint8_t* text, size_t size)
-{
-    size_t i = 0;
-    while (i < size)
-    {
-        uint8_t c = text[i];
-        uint32_t code = 0;
-        size_t extra = 0;
-        if (c < 0x80)
-        {
-            code = c;
-        }
-        else if (c >= 0xc2 && c <= 0xdf)
-        {
-            code = c & 0x1fu;
-            extra = 1;
-        }
-        else if (c >= 0xe0 && c <= 0xef)
-        {
-            code = c & 0x0fu;
-            extra = 2;
-        }
-        else if (c >= 0xf0 && c <= 0xf4)
-        {
-            code = c & 0x07u;
-            extra = 3;
-        }
-        else
-        {
-            return false;
-        }
-        // The continuation bytes are text[i + 1 .. i + extra]: all inside.
-        if (extra > 0 && i + extra >= size)
-        {
-            return false;
-        }
-        for (size_t k = 1; k <= extra; k++)
-        {
-            uint8_t next = text[i + k];
-            if ((next & 0xc0u) != 0x80u)
-            {
-                return false;
-            }
-            code = code << 6 | (next & 0x3fu);
-        }
-        if ((extra == 2 && code < 0x800) || (extra == 3 && (code < 0x10000 || code > 0x10ffff)) ||
-            (code >= 0xd800 && code <= 0xdfff))
-        {
-            return false;
-        }
-        if (code < 0x20 || (code >= 0x7f && code <= 0x9f))
-        {
-            return false;
-        }
-        i += extra + 1;
-    }
-    return true;
-}
-
 bool beacon_card_parse_upload(const uint8_t* body, size_t size, BeaconCardUpload* out)
 {
     *out = BeaconCardUpload{};
@@ -547,7 +524,7 @@ bool beacon_card_parse_upload(const uint8_t* body, size_t size, BeaconCardUpload
         return false;
     }
     const uint8_t* title = body + BEACON_GUEST_CARD_KEY_SIZE + 1;
-    if (!valid_title(title, title_size))
+    if (!beacon_text_valid(title, title_size))
     {
         return false;
     }
@@ -756,6 +733,12 @@ size_t beacon_join_page_render(const char* page_template, const BeaconJoinPage* 
     }
     out[used] = '\0';
     return used;
+}
+
+const uint8_t* beacon_netplay_page(size_t* size)
+{
+    *size = sizeof(BEACON_NETPLAY_PAGE) - 1;    // without the string's NUL
+    return reinterpret_cast<const uint8_t*>(BEACON_NETPLAY_PAGE);
 }
 
 const char* beacon_join_page_builtin()

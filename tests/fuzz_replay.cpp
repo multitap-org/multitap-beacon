@@ -84,7 +84,14 @@ int main()
     {
         blob[i] = static_cast<uint8_t>(i);
     }
-    for (uint32_t type = 16; type <= 23; type++)
+    BeaconRoomInfo info;
+    info.player_seats = 2;
+    snprintf(info.title, sizeof(info.title), "Doom");
+    snprintf(info.core_name, sizeof(info.core_name), "PrBoom");
+    static uint8_t info_bytes[BEACON_ROOM_INFO_SIZE];
+    beacon_room_info_encode(&info, info_bytes);
+    static const uint8_t owner_key[BEACON_OWNER_KEY_SIZE] = {1, 2, 3};
+    for (uint32_t type = 16; type <= 29; type++)
     {
         BeaconSignalingMessage m;
         m.type = static_cast<BeaconSignalingType>(type);
@@ -94,6 +101,9 @@ int main()
         m.reason = BeaconRefusal::ROOMS_FULL;
         m.blob = blob;
         m.blob_size = sizeof(blob);
+        m.owner_key = owner_key;
+        m.room_info = info_bytes;
+        snprintf(m.name, sizeof(m.name), "Lively Lynx");
         uint32_t size = beacon_signaling_encode(&m, signaling, sizeof(signaling));
         if (size == 0)
         {
@@ -101,7 +111,7 @@ int main()
             return 1;
         }
         memset(signaling + size, 0, 64);
-        for (uint32_t at = 0; at < size && at < 64; at++)
+        for (uint32_t at = 0; at < size && at < 600; at++)
         {
             for (uint32_t v = 0; v < sizeof(BYTE_VALUES); v++)
             {

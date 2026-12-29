@@ -101,8 +101,9 @@ uint32_t beacon_encode(const BeaconMessage* message, uint8_t* out, size_t capaci
 // Each message is one binary WebSocket message with the same 8-byte header
 // ("MTBC", version, type, two zero bytes) and its own type numbers (16 and
 // up, so a UDP packet with one of them, or the reverse, never decodes). Every
-// type has one fixed size except SIGNAL, whose blob is 1-4096 opaque bytes:
-// its length is the WebSocket message's length minus 24, never a field.
+// type has one fixed size except SIGNAL, whose blob is 1-4096 opaque bytes
+// (GUEST_SIGNAL and PING_SIGNAL: 1-4092): its length is what the WebSocket
+// message has left, never a field.
 // ---------------------------------------------------------------------------
 
 constexpr uint32_t BEACON_SIGNALING_MAX_BLOB = 4096;
@@ -121,6 +122,17 @@ constexpr uint32_t BEACON_SIGNALING_SIZE_GUEST = 28;
 constexpr uint32_t BEACON_SIGNALING_GUEST_SIGNAL_HEADER = 28;
 constexpr uint32_t BEACON_SIGNALING_MAX_GUEST_BLOB = BEACON_SIGNALING_MAX_SIZE - BEACON_SIGNALING_GUEST_SIGNAL_HEADER;
 constexpr uint32_t BEACON_SIGNALING_MAX_GUESTS = 8;     // guests in one guest room
+// Public rooms (PROTOCOL.md, "Public rooms"): PUBLISH carries the owner key
+// and the room info (BeaconRoomInfo, below); PING_SIGNAL is GUEST_SIGNAL for
+// a visitor that only measures the latency, with places of its own.
+constexpr uint32_t BEACON_OWNER_KEY_SIZE = 32;
+constexpr uint32_t BEACON_ROOM_INFO_SIZE = 504;
+constexpr uint32_t BEACON_ROOM_MAX_NAME = 32;           // bytes of UTF-8
+constexpr uint32_t BEACON_SIGNALING_SIZE_PUBLISH = 24 + BEACON_OWNER_KEY_SIZE + BEACON_ROOM_INFO_SIZE;
+constexpr uint32_t BEACON_SIGNALING_SIZE_PUBLISHED = 24 + BEACON_ROOM_MAX_NAME;
+constexpr uint32_t BEACON_SIGNALING_MAX_PINGS = 4;      // pings at once in one public room
+constexpr uint32_t BEACON_PING_MESSAGE_SIZE = 8;        // on the ping's data channel (the peers' own)
+constexpr uint32_t BEACON_PING_MAX_MESSAGES = 5;
 
 enum class BeaconSignalingType : uint8_t
 {
@@ -135,6 +147,9 @@ enum class BeaconSignalingType : uint8_t
     GUEST_JOINED = 24,  // s->c: room, guest (to a guest room's host)
     GUEST_LEFT = 25,    // s->c: room, guest (to a guest room's host)
     GUEST_SIGNAL = 26,  // both, host only: room, guest, blob (to / from that guest)
+    PUBLISH = 27,       // c->s: room, owner key, room info (opens, lists and refreshes a public room)
+    PUBLISHED = 28,     // s->c: room, the name the server gave it
+    PING_SIGNAL = 29,   // both, host only: room, ping place, blob (to / from that ping)
 };
 
 enum class BeaconRole : uint8_t
@@ -143,15 +158,19 @@ enum class BeaconRole : uint8_t
     CLIENT = 2,
     GUEST_HOST = 3,     // a guest room's host: one, with up to BEACON_SIGNALING_MAX_GUESTS guests
     GUEST = 4,          // a guest: the room must have its host already
+    PING = 5,           // measures the latency to a public room's host, takes no guest's place
 };
 
 enum class BeaconRefusal : uint8_t
 {
     ROOMS_PER_CONNECTION = 1,   // this socket is in too many rooms
     ROOMS_FULL = 2,             // the server's room table is full
-    GUESTS_FULL = 3,            // the guest room has BEACON_SIGNALING_MAX_GUESTS guests, or no guest room is free
+    GUESTS_FULL = 3,            // the guest room has BEACON_SIGNALING_MAX_GUESTS guests (or MAX_PINGS pings)
     ROOM_KIND = 4,              // a guest role on a plain room, or the other way round
-    GUEST_RATE = 5,             // this socket joined guest rooms too often
+    GUEST_RATE = 5,             // too often: guest JOINs, pings, PUBLISHes or rooms opened
+    PUBLIC_FULL = 6,            // PUBLISH: the public list is full
+    PUBLIC_PER_SOURCE = 7,      // PUBLISH: too many public rooms from this address
+    PUBLIC_TEXT = 8,            // PUBLISH: a text isn't allowed (beacon_room_text_allowed)
 };
 
 struct BeaconSignalingMessage
@@ -161,9 +180,13 @@ struct BeaconSignalingMessage
     BeaconRole role = BeaconRole::HOST; // JOIN
     uint8_t peer_present = 0;           // JOINED: 0 or 1
     uint8_t guest = 0;                  // GUEST_JOINED, GUEST_LEFT, GUEST_SIGNAL: 0 to BEACON_SIGNALING_MAX_GUESTS - 1
+    uint8_t ping = 0;                   // PING_SIGNAL: 0 to BEACON_SIGNALING_MAX_PINGS - 1
     BeaconRefusal reason = BeaconRefusal::ROOMS_PER_CONNECTION;  // REFUSED
-    const uint8_t* blob = nullptr;      // SIGNAL, GUEST_SIGNAL: points into the decoded data
-    uint32_t blob_size = 0;             // SIGNAL: 1-4096; GUEST_SIGNAL: 1-4092
+    const uint8_t* blob = nullptr;      // SIGNAL, GUEST_SIGNAL, PING_SIGNAL: points into the decoded data
+    uint32_t blob_size = 0;             // SIGNAL: 1-4096; GUEST_SIGNAL, PING_SIGNAL: 1-4092
+    const uint8_t* owner_key = nullptr; // PUBLISH: BEACON_OWNER_KEY_SIZE bytes, in the decoded data
+    const uint8_t* room_info = nullptr; // PUBLISH: BEACON_ROOM_INFO_SIZE bytes that beacon_room_info_decode accepts
+    char name[BEACON_ROOM_MAX_NAME + 1] = {};   // PUBLISHED
 };
 
 // True if `data` is exactly one valid signaling message (fields as above,
@@ -173,6 +196,94 @@ bool beacon_signaling_decode(const uint8_t* data, size_t size, BeaconSignalingMe
 // Writes `message` into `out` (a SIGNAL's blob must not overlap `out`).
 // Returns the bytes written, or 0 if it breaks a field rule or doesn't fit.
 uint32_t beacon_signaling_encode(const BeaconSignalingMessage* message, uint8_t* out, size_t capacity);
+
+// ---------------------------------------------------------------------------
+// Public rooms (PROTOCOL.md, "Public rooms"): what a room shows, and the list
+// (GET /netplay/rooms). Strangers write these: every text is checked here, on
+// both sides, and must still be shown as plain text.
+// ---------------------------------------------------------------------------
+
+constexpr uint8_t BEACON_SEATS_MAX = 16;                // per kind of seat
+constexpr uint32_t BEACON_LINK_ROOM_SIZE = 13;          // a link's room, base32 characters
+constexpr uint32_t BEACON_LINK_TOKEN_SIZE = 26;         // a link's token
+constexpr uint32_t BEACON_ROOM_LIST_HEAD_SIZE = 16;
+constexpr uint32_t BEACON_ROOM_RECORD_SIZE = 96 + BEACON_ROOM_INFO_SIZE;
+constexpr uint32_t BEACON_ROOM_RECORD_MAX_SIZE = 2048;  // a later server's records, with fields added at the end
+constexpr uint32_t BEACON_ROOM_LIST_MAX_COUNT = 256;    // what a reader takes
+constexpr uint32_t BEACON_ROOM_LIST_MAX_SIZE =
+    BEACON_ROOM_LIST_HEAD_SIZE + BEACON_ROOM_LIST_MAX_COUNT * BEACON_ROOM_RECORD_MAX_SIZE;
+
+enum class BeaconRoomMode : uint8_t
+{
+    STREAM = 0,     // guests join with piccoletto
+    LINK = 1,       // guests join with piccolo
+    ROLLBACK = 2,   // guests join with piccolo
+};
+
+// Texts are UTF-8 or ASCII as PROTOCOL.md's table says, and NUL-terminated here.
+struct BeaconRoomInfo
+{
+    BeaconRoomMode mode = BeaconRoomMode::STREAM;
+    uint8_t players_in = 0;
+    uint8_t player_seats = 0;
+    uint8_t spectators_in = 0;
+    uint8_t spectator_seats = 0;
+    char title[64 + 1] = {};            // the game, never empty
+    char system[32 + 1] = {};
+    char core_name[64 + 1] = {};        // never empty
+    char core_version[64 + 1] = {};
+    char core_build[64 + 1] = {};       // lowercase hex digits
+    char core_id[32 + 1] = {};          // the core's file name without _libretro
+    char game_id[48 + 1] = {};          // which game exactly ("crc32:89abcdef")
+    char group[32 + 1] = {};            // LINK between different games: the compatibility group
+    char protocol[32 + 1] = {};         // what both cores must agree on, "" = the core version
+    uint8_t host_check[32] = {};        // tells a guest that it met the listed host
+    uint8_t extra[32] = {};             // zero for now
+};
+
+// False unless every field rule holds (`data`: BEACON_ROOM_INFO_SIZE bytes).
+// Decoding and encoding again gives the same bytes.
+bool beacon_room_info_decode(const uint8_t* data, BeaconRoomInfo* out);
+bool beacon_room_info_encode(const BeaconRoomInfo* info, uint8_t* out);
+
+// The next character of UTF-8 `text`: its bytes, or 0 if it isn't valid
+// (overlongs, surrogates and anything past U+10FFFF aren't).
+size_t beacon_utf8_next(const uint8_t* text, size_t size, uint32_t* code);
+// Valid UTF-8 with no control characters (C0, DEL, C1).
+bool beacon_text_valid(const uint8_t* text, size_t size);
+// What a public room's text may not say, even if it's valid: characters that
+// are invisible or turn the text around, piled up accents, a blank at either
+// end, addresses ("://", "www.", "example.com/x"). "" is allowed.
+bool beacon_room_text_allowed(const char* text);
+// Every text of `info` that people see is allowed.
+bool beacon_room_info_allowed(const BeaconRoomInfo* info);
+
+struct BeaconRoomRecord
+{
+    char room[BEACON_LINK_ROOM_SIZE + 1] = {};
+    char token[BEACON_LINK_TOKEN_SIZE + 1] = {};
+    BeaconId meeting = {};
+    char name[BEACON_ROOM_MAX_NAME + 1] = {};
+    uint32_t open_seconds = 0;
+    BeaconRoomInfo info = {};
+};
+
+// A list as it came. `records` points into the data given to beacon_room_list_open.
+struct BeaconRoomList
+{
+    const uint8_t* records = nullptr;
+    uint32_t record_size = 0;
+    uint32_t count = 0;
+};
+
+// False if `data` isn't exactly one list.
+bool beacon_room_list_open(const uint8_t* data, size_t size, BeaconRoomList* out);
+// Record `index`. False if it breaks a rule: skip it, the others are still good.
+bool beacon_room_list_get(const BeaconRoomList* list, uint32_t index, BeaconRoomRecord* out);
+// The server's side: BEACON_ROOM_LIST_HEAD_SIZE and BEACON_ROOM_RECORD_SIZE
+// bytes. False if a field breaks a rule.
+bool beacon_room_list_encode_head(uint32_t count, uint8_t* out);
+bool beacon_room_list_encode_record(const BeaconRoomRecord* record, uint8_t* out);
 
 // Small helpers for both sides.
 bool beacon_id_is_zero(const BeaconId* id);

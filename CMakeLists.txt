@@ -84,6 +84,15 @@ if(NOT BEACON_JOIN_PAGE_CLASH EQUAL -1)
     message(FATAL_ERROR "packaging/join/index.html contains the raw string's delimiter")
 endif()
 configure_file(server/beacon_join_page.h.in "${CMAKE_CURRENT_BINARY_DIR}/generated/beacon_join_page.h" @ONLY)
+# The public rooms' page, the same way (packaging/netplay/index.html).
+set(BEACON_NETPLAY_PAGE_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/packaging/netplay/index.html")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${BEACON_NETPLAY_PAGE_SOURCE}")
+file(READ "${BEACON_NETPLAY_PAGE_SOURCE}" BEACON_NETPLAY_PAGE_TEXT)
+string(FIND "${BEACON_NETPLAY_PAGE_TEXT}" ")BEACON_NETPLAY" BEACON_NETPLAY_PAGE_CLASH)
+if(NOT BEACON_NETPLAY_PAGE_CLASH EQUAL -1)
+    message(FATAL_ERROR "packaging/netplay/index.html contains the raw string's delimiter")
+endif()
+configure_file(server/beacon_netplay_page.h.in "${CMAKE_CURRENT_BINARY_DIR}/generated/beacon_netplay_page.h" @ONLY)
 # The white noise a card without a screenshot shows (packaging/join/noise.png).
 set(BEACON_JOIN_NOISE_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/packaging/join/noise.png")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${BEACON_JOIN_NOISE_SOURCE}")
@@ -96,6 +105,7 @@ add_library(beacon_core STATIC
     server/beacon_http.cpp
     server/beacon_log.cpp
     server/beacon_random.cpp
+    server/beacon_room_names.cpp
     server/beacon_server.cpp
     server/beacon_net.cpp
     server/beacon_status.cpp
@@ -165,6 +175,11 @@ if(BEACON_TESTS)
     beacon_set_flags(beacon_fuzz_replay)
     add_test(NAME fuzz_replay COMMAND beacon_fuzz_replay)
 
+    add_executable(beacon_fuzz_rooms_replay tests/fuzz_rooms_replay.cpp tests/fuzz_rooms.cpp)
+    target_link_libraries(beacon_fuzz_rooms_replay PRIVATE beacon_wire)
+    beacon_set_flags(beacon_fuzz_rooms_replay)
+    add_test(NAME fuzz_rooms_replay COMMAND beacon_fuzz_rooms_replay)
+
     add_executable(beacon_fuzz_stun_replay tests/fuzz_stun_replay.cpp tests/fuzz_stun.cpp)
     target_link_libraries(beacon_fuzz_stun_replay PRIVATE beacon_core)
     beacon_set_flags(beacon_fuzz_stun_replay)
@@ -215,6 +230,13 @@ if(BEACON_TESTS)
         target_compile_options(beacon_fuzz_wire PRIVATE -fsanitize=fuzzer,address,undefined)
         target_link_options(beacon_fuzz_wire PRIVATE -fsanitize=fuzzer,address,undefined)
         add_test(NAME fuzz_wire COMMAND beacon_fuzz_wire -runs=2000000 -seed=1)
+
+        add_executable(beacon_fuzz_rooms tests/fuzz_rooms.cpp wire/beacon_wire.cpp)
+        target_include_directories(beacon_fuzz_rooms PRIVATE wire)
+        beacon_set_flags(beacon_fuzz_rooms)
+        target_compile_options(beacon_fuzz_rooms PRIVATE -fsanitize=fuzzer,address,undefined)
+        target_link_options(beacon_fuzz_rooms PRIVATE -fsanitize=fuzzer,address,undefined)
+        add_test(NAME fuzz_rooms COMMAND beacon_fuzz_rooms -runs=2000000 -seed=1 -max_len=1400)
 
         add_executable(beacon_fuzz_stun tests/fuzz_stun.cpp server/beacon_stun.cpp wire/beacon_wire.cpp)
         target_include_directories(beacon_fuzz_stun PRIVATE wire server)

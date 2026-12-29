@@ -15,6 +15,12 @@
 // with the guest's index, the host's GUEST_SIGNAL reaches that guest as
 // SIGNAL. The host leaving ends the room: every guest gets LEFT.
 //
+// Public rooms (PROTOCOL.md): a guest room its host opens with PUBLISH instead
+// of JOIN, proving with the owner key that it's its room. It has an entry in
+// public_rooms (what it shows, its made-up name, the pings going on), it is on
+// the list at /netplay/rooms, and it ends 60 s after its last PUBLISH. A
+// visitor with role PING takes one of its ping places for 10 s at most.
+//
 // Memory, all allocated by beacon_signal_open() and never grown:
 // - a pool of max_connections connections, each with fixed receive and send
 //   buffers and its list of rooms. A connection whose send buffer would
@@ -30,7 +36,8 @@
 // uploads. One request per connection (Connection: close). A card entry is
 // kept in memory only, one per guest room (its card, its seats, or both), and
 // deleted BEACON_CARD_ORPHAN_MS after its guest room ends. Pages and uploads take a slot from small pools allocated at open;
-// with none free the answer is 503.
+// with none free the answer is 503. /netplay/ (the public rooms' page, compiled in) and /netplay/rooms (the
+// list, in a page slot) are answered the same way.
 //
 // The caller owns the epoll loop: beacon_signal_open() registers the
 // listening socket with tag BEACON_SIGNAL_TAG_LISTEN, and each connection
@@ -73,6 +80,20 @@ constexpr uint32_t BEACON_CARD_PUTS_PER_MINUTE = 4;     // per card: replacing i
 constexpr uint32_t BEACON_SEATS_PUTS_PER_MINUTE = 30;   // per room: the host sends on every join / leave
 constexpr uint32_t BEACON_SEATS_PUT_BURST = 10;         // and every 20 s
 constexpr uint32_t BEACON_MAX_PUBLIC_URL = 128;
+constexpr uint32_t BEACON_PUBLIC_ROOMS_LIMIT = 64;      // --max-public-rooms at most: the list fits a page slot
+static_assert(BEACON_ROOM_LIST_HEAD_SIZE + BEACON_PUBLIC_ROOMS_LIMIT * BEACON_ROOM_RECORD_SIZE <= BEACON_HTTP_PAGE_SIZE,
+              "the whole list fits a page slot");
+constexpr uint64_t BEACON_PUBLISH_TTL_MS = 60000;       // a public room ends this long after its last PUBLISH
+constexpr uint32_t BEACON_PUBLISHES_PER_MINUTE = 30;    // per connection, as the seats uploads
+constexpr uint32_t BEACON_PUBLISH_BURST = 10;
+constexpr uint32_t BEACON_PUBLIC_OPENS = 10;            // rooms one source may open
+constexpr uint64_t BEACON_PUBLIC_OPENS_MS = 600000;     // in this long
+constexpr uint32_t BEACON_PUBLIC_OPENS_KEPT = 256;      // openings remembered, of all sources
+constexpr uint64_t BEACON_PING_MS = 10000;              // a ping leaves the room after this long
+constexpr uint32_t BEACON_PINGS_PER_MINUTE = 30;        // per room
+constexpr uint32_t BEACON_PING_BURST = 10;
+constexpr uint32_t BEACON_PING_JOINS_PER_MINUTE = 60;   // per connection
+constexpr uint32_t BEACON_PING_JOIN_BURST = 16;
 
 // An address range: `prefix` bits of `ip` (IPv4 as ::ffff:a.b.c.d, so an
 // IPv4 /n is 96 + n).
@@ -96,6 +117,8 @@ struct BeaconSignalConfig
     uint32_t max_cards = 64;                // in memory, BEACON_CARD_MAX_PNG each
     uint32_t page_slots = 32;               // join pages being sent at once
     uint32_t upload_slots = 4;              // card uploads being received at once
+    uint32_t max_public_rooms = BEACON_PUBLIC_ROOMS_LIMIT;  // on the list at once, 0 = none
+    uint32_t max_public_rooms_per_source = 4;
     // The scheme and host in the card's absolute URLs ("https://beacon.example");
     // empty: "https://" + the request's Host.
     char public_url[BEACON_MAX_PUBLIC_URL + 1] = {};
@@ -119,6 +142,7 @@ enum class BeaconBodyKind : uint8_t
     PAGE,           // a page slot
     CARD,           // a card's PNG (dropped if the card changes meanwhile)
     NOISE,          // the white noise PNG (compiled in)
+    NETPLAY_PAGE,   // the public rooms' page (compiled in)
 };
 
 struct BeaconConnection
@@ -137,6 +161,10 @@ struct BeaconConnection
     uint64_t byte_tokens_milli = 0;
     uint64_t guest_joins_last_ms = 0;
     uint64_t guest_join_tokens_milli = 0;
+    uint64_t ping_joins_last_ms = 0;
+    uint64_t ping_join_tokens_milli = 0;
+    uint64_t publishes_last_ms = 0;
+    uint64_t publish_tokens_milli = 0;
     uint32_t room_count = 0;
     uint32_t rooms[BEACON_SIGNAL_MAX_ROOMS_PER_CONNECTION] = {};   // room table slots
     uint32_t receive_used = 0;
@@ -164,7 +192,38 @@ struct BeaconRoom
                                                     BEACON_SIGNAL_NONE, BEACON_SIGNAL_NONE, BEACON_SIGNAL_NONE,
                                                     BEACON_SIGNAL_NONE, BEACON_SIGNAL_NONE};
     uint8_t used = 0;
-    uint8_t guest_room = 0;                 // made by a GUEST_HOST JOIN
+    uint8_t guest_room = 0;                 // made by a GUEST_HOST JOIN, or by PUBLISH
+    uint32_t public_room = BEACON_SIGNAL_NONE;  // made by PUBLISH: its entry in public_rooms
+};
+
+// A visitor measuring the latency to a public room's host.
+struct BeaconPing
+{
+    uint32_t connection = BEACON_SIGNAL_NONE;
+    uint64_t until_ms = 0;
+};
+
+struct BeaconPublicRoom
+{
+    uint8_t used = 0;
+    uint32_t slot = BEACON_SIGNAL_NONE;     // its room (and through it, its host)
+    BeaconPublicLink link = {};
+    char name[BEACON_ROOM_MAX_NAME + 1] = {};
+    BeaconRoomInfo info = {};
+    uint8_t source_key[16] = {};            // who opened it, for the limit per source
+    uint64_t opened_ms = 0;
+    uint64_t published_ms = 0;              // its last PUBLISH
+    uint64_t pings_last_ms = 0;
+    uint64_t ping_tokens_milli = 0;
+    BeaconPing pings[BEACON_SIGNALING_MAX_PINGS] = {};
+};
+
+// A public room opened a while ago, for the limit of openings per source.
+struct BeaconPublicOpen
+{
+    uint8_t source_key[16] = {};
+    uint64_t at_ms = 0;
+    uint8_t used = 0;
 };
 
 // A guest room's entry: its card (title + PNG) and its seats, each put on its
@@ -212,9 +271,14 @@ struct BeaconSignalStats
     uint64_t cards_put = 0;
     uint64_t cards_deleted = 0;
     uint64_t seats_put = 0;
+    uint64_t public_opened = 0;         // public rooms put on the list
+    uint64_t publishes_refused = 0;
+    uint64_t pings = 0;                 // visitors let in to ping
+    uint64_t pings_refused = 0;
     uint32_t open = 0;                  // connections in use now
     uint32_t rooms = 0;                 // rooms in use now
     uint32_t cards = 0;                 // card entries in memory now (a card, seats, or both)
+    uint32_t public_rooms = 0;          // public rooms on the list now
 };
 
 struct BeaconSignal
@@ -230,6 +294,9 @@ struct BeaconSignal
     std::vector<BeaconRoom> rooms;
     uint32_t room_mask = 0;
     uint8_t hash_key[32] = {};
+    std::vector<BeaconPublicRoom> public_rooms;
+    std::vector<BeaconPublicOpen> public_opens;     // a ring
+    uint32_t public_opens_next = 0;
     std::vector<BeaconCard> cards;
     std::vector<uint8_t> card_data;         // max_cards * BEACON_CARD_MAX_PNG
     std::vector<uint8_t> page_used;         // page_slots flags
@@ -268,6 +335,10 @@ const BeaconCard* beacon_signal_card(const BeaconSignal* signal, const char* roo
 // True if `room` is a guest room whose host is connected (cards live as long
 // as that).
 bool beacon_signal_guest_room_live(const BeaconSignal* signal, const BeaconId* room);
+
+// The public room whose link's room is `room` (13 base32 characters), or
+// nullptr.
+const BeaconPublicRoom* beacon_signal_public_room(const BeaconSignal* signal, const char* room);
 
 // Clears the counters (not `open` / `rooms`).
 void beacon_signal_stats_reset(BeaconSignal* signal);

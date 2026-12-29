@@ -2,7 +2,8 @@
 // pong, the close handshake, protocol errors, rooms (JOIN, PEER_JOINED,
 // SIGNAL passed as is, replacement, LEAVE, LEFT on close, NOT_FOUND), room
 // limits, rate limits, the per-source limit with X-Forwarded-For, a full
-// pool, timeouts, a slow reader. Single-threaded: the test's blocking
+// pool, timeouts, a slow reader, public rooms (PUBLISH, the list, pings).
+// Single-threaded: the test's blocking
 // clients alternate with an epoll pump.
 
 #include "beacon_net.h"
@@ -1222,6 +1223,434 @@ static void test_http_seats()
     harness_close(&h);
 }
 
+// ---------------------------------------------------------------------------
+// Public rooms
+// ---------------------------------------------------------------------------
+
+static void owner_key(uint8_t seed, uint8_t out[BEACON_OWNER_KEY_SIZE])
+{
+    for (uint32_t i = 0; i < BEACON_OWNER_KEY_SIZE; i++)
+    {
+        out[i] = static_cast<uint8_t>(seed + i);
+    }
+}
+
+static BeaconPublicLink public_link(uint8_t seed)
+{
+    uint8_t key[BEACON_OWNER_KEY_SIZE];
+    owner_key(seed, key);
+    BeaconPublicLink link;
+    beacon_public_link_from_owner_key(key, &link);
+    return link;
+}
+
+static BeaconRoomInfo room_info(const char* title, uint8_t players_in)
+{
+    BeaconRoomInfo info;
+    info.mode = BeaconRoomMode::LINK;
+    info.players_in = players_in;
+    info.player_seats = 2;
+    snprintf(info.title, sizeof(info.title), "%s", title);
+    snprintf(info.core_name, sizeof(info.core_name), "melonDS DS");
+    snprintf(info.core_id, sizeof(info.core_id), "melondsds");
+    return info;
+}
+
+// PUBLISH with `seed`'s owner key, for the room of `room_seed`'s.
+static std::string publish_as(uint8_t seed, uint8_t room_seed, const BeaconRoomInfo* info)
+{
+    uint8_t key[BEACON_OWNER_KEY_SIZE];
+    owner_key(seed, key);
+    uint8_t bytes[BEACON_ROOM_INFO_SIZE];
+    beacon_room_info_encode(info, bytes);
+    BeaconSignalingMessage m;
+    m.type = BeaconSignalingType::PUBLISH;
+    m.room = public_link(room_seed).meeting;
+    m.owner_key = key;
+    m.room_info = bytes;
+    return client_frame(0x82, encode(&m));
+}
+
+static std::string publish(uint8_t seed, const char* title, uint8_t players_in)
+{
+    BeaconRoomInfo info = room_info(title, players_in);
+    return publish_as(seed, seed, &info);
+}
+
+// A message about `seed`'s public room with only a type, a role or a ping's blob.
+static std::string public_message(uint8_t seed, BeaconSignalingType type, BeaconRole role, uint8_t ping,
+                                  const std::string& blob)
+{
+    BeaconSignalingMessage m;
+    m.type = type;
+    m.room = public_link(seed).meeting;
+    m.role = role;
+    m.ping = ping;
+    m.blob = reinterpret_cast<const uint8_t*>(blob.data());
+    m.blob_size = static_cast<uint32_t>(blob.size());
+    return client_frame(0x82, encode(&m));
+}
+
+static std::string public_join(uint8_t seed, BeaconRole role)
+{
+    return public_message(seed, BeaconSignalingType::JOIN, role, 0, "");
+}
+
+// The next message is `type`, about `seed`'s public room.
+static bool expect_public(Harness* h, int fd, BeaconSignalingType type, uint8_t seed, BeaconSignalingMessage* out)
+{
+    static std::string raw;     // a blob points into it
+    BeaconPublicLink link = public_link(seed);
+    return read_message(h, fd, out, &raw) && out->type == type && beacon_id_equal(&out->room, &link.meeting);
+}
+
+static bool expect_public_refused(Harness* h, int fd, uint8_t seed, BeaconRefusal reason)
+{
+    BeaconSignalingMessage m;
+    return expect_public(h, fd, BeaconSignalingType::REFUSED, seed, &m) && m.reason == reason;
+}
+
+// GET /netplay/rooms: the records, or an empty list with `ok` false.
+static bool read_rooms(Harness* h, std::string* body, BeaconRoomList* list)
+{
+    std::string response = http_exchange(h, http_get("GET", "/netplay/rooms"), 0);
+    *body = http_body(response);
+    return status_is(response, "200") &&
+           beacon_room_list_open(reinterpret_cast<const uint8_t*>(body->data()), body->size(), list);
+}
+
+static void test_public_rooms()
+{
+    Harness h;
+    BeaconSignalConfig config = {};
+    config.message_burst = 400;
+    config.max_connections_per_source = 32;
+    check(harness_open(&h, &config), "signaling listener opens");
+    std::string body;
+    BeaconRoomList list;
+    check(read_rooms(&h, &body, &list) && list.count == 0 && body.size() == BEACON_ROOM_LIST_HEAD_SIZE,
+          "no rooms: an empty list");
+
+    int host = client_open(&h);
+    BeaconSignalingMessage m;
+    client_send(&h, host, publish(1, "Doom", 1));
+    check(expect_public(&h, host, BeaconSignalingType::PUBLISHED, 1, &m) && strchr(m.name, ' ') != nullptr,
+          "PUBLISH opens a room, and the server names it");
+    std::string name = m.name;
+    BeaconPublicLink link = public_link(1);
+    check(beacon_signal_guest_room_live(&h.signal, &link.meeting) && h.signal.stats.public_rooms == 1,
+          "it's a live guest room, on the list");
+
+    h.now += 5000;
+    std::string response = http_exchange(&h, http_get("GET", "/netplay/rooms"), 0);
+    check(response.find("Access-Control-Allow-Origin: *\r\n") != std::string::npos &&
+              response.find("Cache-Control: public, max-age=5\r\n") != std::string::npos &&
+              response.find("Content-Type: application/octet-stream") != std::string::npos,
+          "the list's headers");
+    BeaconRoomRecord record;
+    check(read_rooms(&h, &body, &list) && list.count == 1 && beacon_room_list_get(&list, 0, &record) &&
+              strcmp(record.room, link.room) == 0 && strcmp(record.token, link.token) == 0 &&
+              beacon_id_equal(&record.meeting, &link.meeting) && name == record.name && record.open_seconds == 5 &&
+              strcmp(record.info.title, "Doom") == 0 && record.info.players_in == 1,
+          "the list has the room, its link and what it shows");
+    check(http_body(http_exchange(&h, http_get("HEAD", "/netplay/rooms"), 0)).empty(), "HEAD: no body");
+    check(status_is(http_exchange(&h, "POST /netplay/rooms HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\n\r\nx", 0), "404"),
+          "nobody POSTs a room");
+
+    // A refresh: same name, new facts.
+    client_send(&h, host, publish(1, "Doom II", 2));
+    check(expect_public(&h, host, BeaconSignalingType::PUBLISHED, 1, &m) && name == m.name, "a refresh keeps the name");
+    check(read_rooms(&h, &body, &list) && list.count == 1 && beacon_room_list_get(&list, 0, &record) &&
+              strcmp(record.info.title, "Doom II") == 0 && record.info.players_in == 2,
+          "and the list has the new facts");
+
+    // A text that isn't allowed: refused, and the room stays as it was.
+    client_send(&h, host, publish(1, "join www.example.com", 1));
+    check(expect_public_refused(&h, host, 1, BeaconRefusal::PUBLIC_TEXT), "an address in the title: PUBLIC_TEXT");
+    check(strcmp(h.signal.public_rooms[0].info.title, "Doom II") == 0, "the room stays as it was");
+
+    // Everybody knows the token: none of what comes from it opens the host's side.
+    int thief = client_open(&h);
+    client_send(&h, thief, public_join(1, BeaconRole::GUEST_HOST));
+    check(expect_public_refused(&h, thief, 1, BeaconRefusal::ROOM_KIND), "GUEST_HOST on a public room: ROOM_KIND");
+    client_send(&h, host, public_join(1, BeaconRole::GUEST_HOST));
+    check(expect_public_refused(&h, host, 1, BeaconRefusal::ROOM_KIND), "even from its own host's socket");
+    uint8_t card_key[32] = {};
+    check(status_is(http_exchange(&h, card_put(link.room, card_key, "Not Doom", fake_png(64, 64, 100)), 0), "403"),
+          "a card for a public room: 403");
+    check(status_is(http_exchange(&h, seats_put(link.room, card_key, 0, 2, 0, 0), 0), "403"),
+          "seats for a public room: 403");
+    BeaconRoomInfo stolen = room_info("Not Doom", 0);
+    client_send(&h, thief, publish_as(2, 1, &stolen));
+    check(client_sees_eof(&h, thief), "PUBLISH with another owner key closes the socket");
+    close(thief);
+    check(strcmp(h.signal.public_rooms[0].info.title, "Doom II") == 0, "and the room is as it was");
+
+    // Its join page shows what it published.
+    std::string page = http_exchange(&h, http_get("GET", std::string("/join/") + link.room), 0);
+    check(page.find("<meta property=\"og:title\" content=\"Doom II\">") != std::string::npos &&
+              page.find(name + " plays Doom II on piccolo") != std::string::npos &&
+              page.find(">PLAYERS 2 OF 2 \xc2\xb7 FULL</p>") != std::string::npos &&
+              page.find("https://beacon.example/join/noise.png") != std::string::npos,
+          "the join page: the title, the name, the seats, no picture");
+
+    // A guest comes in as in any guest room.
+    int guest = client_open(&h);
+    client_send(&h, guest, public_join(1, BeaconRole::GUEST));
+    check(expect_public(&h, guest, BeaconSignalingType::JOINED, 1, &m) && m.peer_present == 1, "a guest joins");
+    check(expect_public(&h, host, BeaconSignalingType::GUEST_JOINED, 1, &m), "the host hears it");
+
+    // The host's network changed: a new socket with the owner key takes over.
+    h.now += 10000;
+    int again = client_open(&h);
+    client_send(&h, again, publish(1, "Doom II", 1));
+    check(expect_public(&h, again, BeaconSignalingType::PUBLISHED, 1, &m) && name == m.name,
+          "the host's new socket: the same name");
+    check(expect_public(&h, host, BeaconSignalingType::LEFT, 1, &m), "the old socket gets LEFT");
+    check(expect_public(&h, guest, BeaconSignalingType::LEFT, 1, &m), "and so does the guest");
+    check(h.signal.stats.public_rooms == 1 && h.signal.stats.rooms == 1, "still one room");
+    check(read_rooms(&h, &body, &list) && beacon_room_list_get(&list, 0, &record) && record.open_seconds == 15,
+          "and it's as old as it was");
+    close(host);
+    pump_a_while(&h);
+    check(h.signal.stats.public_rooms == 1, "the old socket closing changes nothing");
+
+    // LEAVE takes it off the list.
+    client_send(&h, again, public_message(1, BeaconSignalingType::LEAVE, BeaconRole::HOST, 0, ""));
+    pump_a_while(&h);
+    check(h.signal.stats.public_rooms == 0 && h.signal.stats.rooms == 0 && read_rooms(&h, &body, &list) &&
+              list.count == 0,
+          "LEAVE ends the room and its place on the list");
+
+    // Somebody squatting on the meeting id gives way to the owner key.
+    int squatter = client_open(&h);
+    client_send(&h, squatter, public_join(3, BeaconRole::GUEST_HOST));
+    check(expect_public(&h, squatter, BeaconSignalingType::JOINED, 3, &m), "a room that isn't public yet");
+    client_send(&h, guest, public_join(3, BeaconRole::PING));
+    check(expect_public(&h, guest, BeaconSignalingType::NOT_FOUND, 3, &m), "a ping in it: NOT_FOUND");
+    client_send(&h, again, publish(3, "Doom", 0));
+    check(expect_public(&h, again, BeaconSignalingType::PUBLISHED, 3, &m), "PUBLISH takes it");
+    check(expect_public(&h, squatter, BeaconSignalingType::LEFT, 3, &m), "the other host gets LEFT");
+    client_send(&h, squatter, public_join(4, BeaconRole::HOST));
+    check(expect_public(&h, squatter, BeaconSignalingType::JOINED, 4, &m), "a plain room");
+    client_send(&h, again, publish(4, "Quake", 0));
+    check(expect_public(&h, again, BeaconSignalingType::PUBLISHED, 4, &m), "PUBLISH takes that one too");
+    check(expect_public(&h, squatter, BeaconSignalingType::LEFT, 4, &m), "LEFT again");
+    check(h.signal.stats.rooms == 2 && h.signal.stats.public_rooms == 2, "two rooms, both public");
+    check(strcmp(h.signal.public_rooms[0].name, h.signal.public_rooms[1].name) != 0, "with two names");
+
+    // 60 s without a PUBLISH ends a room, though its socket lives.
+    h.now += 30000;
+    client_send(&h, again, publish(4, "Quake", 0));
+    check(expect_public(&h, again, BeaconSignalingType::PUBLISHED, 4, &m), "one of them is refreshed");
+    h.now += 30000;
+    beacon_signal_tick(&h.signal, h.now);
+    check(expect_public(&h, again, BeaconSignalingType::LEFT, 3, &m), "the other one ends after 60 s");
+    check(h.signal.stats.public_rooms == 1 && h.signal.stats.rooms == 1, "one left");
+
+    // The host's socket closing ends it at once.
+    close(again);
+    pump_a_while(&h);
+    check(h.signal.stats.public_rooms == 0 && h.signal.stats.rooms == 0, "the host's socket closed: no rooms");
+    close(guest);
+    close(squatter);
+    harness_close(&h);
+}
+
+static void test_public_limits()
+{
+    Harness h;
+    BeaconSignalConfig config = {};
+    config.message_burst = 400;
+    config.max_connections_per_source = 32;
+    config.max_public_rooms = 3;
+    config.max_public_rooms_per_source = 2;
+    check(harness_open(&h, &config), "signaling listener opens");
+    BeaconSignalingMessage m;
+    int host = client_open(&h);
+    client_send(&h, host, publish(1, "Doom", 0));
+    client_send(&h, host, publish(2, "Doom", 0));
+    check(expect_public(&h, host, BeaconSignalingType::PUBLISHED, 1, &m) &&
+              expect_public(&h, host, BeaconSignalingType::PUBLISHED, 2, &m),
+          "two rooms from one source");
+    client_send(&h, host, publish(3, "Doom", 0));
+    check(expect_public_refused(&h, host, 3, BeaconRefusal::PUBLIC_PER_SOURCE), "the third: PUBLIC_PER_SOURCE");
+    int elsewhere = client_open_with(&h, "X-Forwarded-For: 203.0.113.9\r\n", nullptr);
+    client_send(&h, elsewhere, publish(4, "Doom", 0));
+    check(expect_public(&h, elsewhere, BeaconSignalingType::PUBLISHED, 4, &m), "another source opens one");
+    client_send(&h, elsewhere, publish(5, "Doom", 0));
+    check(expect_public_refused(&h, elsewhere, 5, BeaconRefusal::PUBLIC_FULL), "the list is full: PUBLIC_FULL");
+    check(h.signal.stats.rooms == 3, "a refused room isn't made");
+    client_send(&h, elsewhere, publish(4, "Doom", 1));
+    check(expect_public(&h, elsewhere, BeaconSignalingType::PUBLISHED, 4, &m), "a refresh is no new room");
+
+    // Opened and left over and over: ten in ten minutes (two are open already).
+    for (uint32_t i = 0; i < BEACON_PUBLIC_OPENS - 2; i++)
+    {
+        client_send(&h, host, public_message(1, BeaconSignalingType::LEAVE, BeaconRole::HOST, 0, ""));
+        client_send(&h, host, publish(1, "Doom", 0));
+        check(expect_public(&h, host, BeaconSignalingType::PUBLISHED, 1, &m), "opened again");
+        h.now += 2000;      // inside the PUBLISH rate
+    }
+    client_send(&h, host, public_message(1, BeaconSignalingType::LEAVE, BeaconRole::HOST, 0, ""));
+    client_send(&h, host, publish(1, "Doom", 0));
+    check(expect_public_refused(&h, host, 1, BeaconRefusal::GUEST_RATE), "the eleventh in ten minutes: refused");
+    h.now += BEACON_PUBLIC_OPENS_MS;
+    client_send(&h, host, publish(1, "Doom", 0));
+    check(expect_public(&h, host, BeaconSignalingType::PUBLISHED, 1, &m), "ten minutes later it opens");
+
+    // 30 PUBLISHes a minute per socket, 10 at once.
+    for (uint32_t i = 0; i < BEACON_PUBLISH_BURST - 1; i++)
+    {
+        client_send(&h, host, publish(1, "Doom", 0));
+        check(expect_public(&h, host, BeaconSignalingType::PUBLISHED, 1, &m), "refreshes within the burst");
+    }
+    client_send(&h, host, publish(1, "Doom", 1));
+    check(expect_public_refused(&h, host, 1, BeaconRefusal::GUEST_RATE), "one more at once: refused");
+    check(h.signal.stats.public_rooms >= 1, "the room is still listed");
+    close(host);
+    close(elsewhere);
+    harness_close(&h);
+
+    // None at all.
+    config.max_public_rooms = 0;
+    check(harness_open(&h, &config), "a server without public rooms opens");
+    host = client_open(&h);
+    client_send(&h, host, publish(1, "Doom", 0));
+    check(expect_public_refused(&h, host, 1, BeaconRefusal::PUBLIC_FULL), "and refuses every one");
+    close(host);
+    harness_close(&h);
+}
+
+static void test_pings()
+{
+    Harness h;
+    BeaconSignalConfig config = {};
+    config.message_burst = 400;
+    config.max_connections_per_source = 32;
+    check(harness_open(&h, &config), "signaling listener opens");
+    BeaconSignalingMessage m;
+    int host = client_open(&h);
+    client_send(&h, host, publish(1, "Doom", 0));
+    check(expect_public(&h, host, BeaconSignalingType::PUBLISHED, 1, &m), "a public room");
+
+    int visitors[BEACON_SIGNALING_MAX_PINGS + 1];
+    for (uint32_t i = 0; i < BEACON_SIGNALING_MAX_PINGS + 1; i++)
+    {
+        visitors[i] = client_open(&h);
+        client_send(&h, visitors[i], public_join(1, BeaconRole::PING));
+        if (i < BEACON_SIGNALING_MAX_PINGS)
+        {
+            check(expect_public(&h, visitors[i], BeaconSignalingType::JOINED, 1, &m) && m.peer_present == 1,
+                  "a ping comes in");
+        }
+        else
+        {
+            check(expect_public_refused(&h, visitors[i], 1, BeaconRefusal::GUESTS_FULL), "the fifth: refused");
+        }
+    }
+    check(client_quiet(&h, host), "the host hears nothing about them");
+
+    client_send(&h, visitors[2], public_message(1, BeaconSignalingType::SIGNAL, BeaconRole::PING, 0, "offer"));
+    check(expect_public(&h, host, BeaconSignalingType::PING_SIGNAL, 1, &m) && m.ping == 2 && m.blob_size == 5 &&
+              memcmp(m.blob, "offer", 5) == 0,
+          "an offer reaches the host with its place");
+    client_send(&h, host, public_message(1, BeaconSignalingType::PING_SIGNAL, BeaconRole::HOST, 2, "answer"));
+    check(expect_public(&h, visitors[2], BeaconSignalingType::SIGNAL, 1, &m) && m.blob_size == 6 &&
+              memcmp(m.blob, "answer", 6) == 0,
+          "the answer reaches that visitor");
+    check(client_quiet(&h, visitors[1]), "and nobody else");
+    client_send(&h, visitors[2], public_message(1, BeaconSignalingType::PING_SIGNAL, BeaconRole::PING, 1, "x"));
+    check(expect_public(&h, visitors[2], BeaconSignalingType::NOT_FOUND, 1, &m), "PING_SIGNAL is the host's only");
+
+    // Leaving frees the place; the host's answer to it goes nowhere.
+    client_send(&h, visitors[2], public_message(1, BeaconSignalingType::LEAVE, BeaconRole::PING, 0, ""));
+    client_send(&h, host, public_message(1, BeaconSignalingType::PING_SIGNAL, BeaconRole::HOST, 2, "late"));
+    check(client_quiet(&h, visitors[2]) && client_quiet(&h, host), "an answer to an empty place is dropped");
+    client_send(&h, visitors[4], public_join(1, BeaconRole::PING));
+    check(expect_public(&h, visitors[4], BeaconSignalingType::JOINED, 1, &m), "the place is free again");
+    client_send(&h, visitors[4], public_message(1, BeaconSignalingType::SIGNAL, BeaconRole::PING, 0, "offer"));
+    check(expect_public(&h, host, BeaconSignalingType::PING_SIGNAL, 1, &m) && m.ping == 2, "with the same number");
+
+    // Pings take no guest's place, and end by themselves.
+    int guest = client_open(&h);
+    client_send(&h, guest, public_join(1, BeaconRole::GUEST));
+    check(expect_public(&h, guest, BeaconSignalingType::JOINED, 1, &m) &&
+              expect_public(&h, host, BeaconSignalingType::GUEST_JOINED, 1, &m) && m.guest == 0,
+          "a guest gets index 0");
+    h.now += BEACON_PING_MS;
+    beacon_signal_tick(&h.signal, h.now);
+    check(expect_public(&h, visitors[0], BeaconSignalingType::LEFT, 1, &m) &&
+              expect_public(&h, visitors[1], BeaconSignalingType::LEFT, 1, &m) &&
+              expect_public(&h, visitors[3], BeaconSignalingType::LEFT, 1, &m) &&
+              expect_public(&h, visitors[4], BeaconSignalingType::LEFT, 1, &m),
+          "after 10 s every ping is out");
+    check(client_quiet(&h, guest) && client_quiet(&h, host), "the guest stays, the host hears nothing");
+
+    // The room's rate: 30 a minute, 10 at once.
+    h.now += 60000 - BEACON_PING_MS - 1;
+    client_send(&h, host, publish(1, "Doom", 0));
+    check(expect_public(&h, host, BeaconSignalingType::PUBLISHED, 1, &m), "refreshed in time");
+    for (uint32_t i = 0; i < BEACON_PING_BURST; i++)
+    {
+        int visitor = visitors[i % 4];
+        client_send(&h, visitor, public_join(1, BeaconRole::PING));
+        check(expect_public(&h, visitor, BeaconSignalingType::JOINED, 1, &m), "ten pings at once");
+        client_send(&h, visitor, public_message(1, BeaconSignalingType::LEAVE, BeaconRole::PING, 0, ""));
+    }
+    client_send(&h, visitors[0], public_join(1, BeaconRole::PING));
+    check(expect_public_refused(&h, visitors[0], 1, BeaconRefusal::GUEST_RATE), "the eleventh: refused");
+    h.now += 2000;
+    client_send(&h, visitors[0], public_join(1, BeaconRole::PING));
+    check(expect_public(&h, visitors[0], BeaconSignalingType::JOINED, 1, &m), "one more every 2 s");
+
+    // A ping that asks twice, and a blob too big to carry its place.
+    client_send(&h, visitors[0], public_join(1, BeaconRole::PING));
+    check(client_sees_eof(&h, visitors[0]), "a second JOIN of the same room closes the socket");
+    h.now += 2000;
+    client_send(&h, visitors[1], public_join(1, BeaconRole::PING));
+    check(expect_public(&h, visitors[1], BeaconSignalingType::JOINED, 1, &m), "another ping");
+    client_send(&h, visitors[1], public_message(1, BeaconSignalingType::SIGNAL, BeaconRole::PING, 0,
+                                                std::string(BEACON_SIGNALING_MAX_BLOB, 'x')));
+    check(client_sees_eof(&h, visitors[1]), "a blob of 4096 bytes closes the socket");
+    pump_a_while(&h);
+
+    // The host goes while one is on: it hears LEFT, like the guest.
+    h.now += 2000;
+    client_send(&h, visitors[3], public_join(1, BeaconRole::PING));
+    check(expect_public(&h, visitors[3], BeaconSignalingType::JOINED, 1, &m), "a last ping");
+    close(host);
+    check(expect_public(&h, visitors[3], BeaconSignalingType::LEFT, 1, &m), "the host went: LEFT for the ping");
+    check(expect_public(&h, guest, BeaconSignalingType::LEFT, 1, &m), "and for the guest");
+    check(h.signal.stats.rooms == 0 && h.signal.stats.public_rooms == 0, "nothing is left");
+    for (int visitor : visitors)
+    {
+        close(visitor);
+    }
+    close(guest);
+    harness_close(&h);
+}
+
+static void test_netplay_page()
+{
+    Harness h;
+    BeaconSignalConfig config = {};
+    config.max_connections_per_source = 32;
+    check(harness_open(&h, &config), "signaling listener opens");
+    std::string response = http_exchange(&h, http_get("GET", "/netplay/"), 0);
+    size_t size = 0;
+    const char* page = reinterpret_cast<const char*>(beacon_netplay_page(&size));
+    check(status_is(response, "200") && http_body(response) == std::string(page, size), "the rooms' page, whole");
+    check(response.find("Content-Security-Policy: default-src 'none'") != std::string::npos &&
+              response.find("noindex") == std::string::npos,
+          "its headers");
+    response = http_exchange(&h, http_get("HEAD", "/netplay/"), 0);
+    check(status_is(response, "200") && http_body(response).empty() &&
+              response.find("Content-Length: " + std::to_string(size)) != std::string::npos,
+          "HEAD: the size, no body");
+    harness_close(&h);
+}
+
 int main()
 {
     test_websocket_basics();
@@ -1233,6 +1662,10 @@ int main()
     test_rate_limits();
     test_sources();
     test_slow_reader();
+    test_public_rooms();
+    test_public_limits();
+    test_pings();
+    test_netplay_page();
     if (g_failures != 0)
     {
         fprintf(stderr, "%u failures\n", g_failures);
