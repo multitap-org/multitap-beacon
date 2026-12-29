@@ -40,6 +40,7 @@
   .btn[disabled], .btn[disabled]:hover { opacity: 0.5; cursor: not-allowed; transform: none; box-shadow: 4px 4px 0 var(--shadow); }
   /* Play in piccoletto, folded under the browser button */
   details.app { border-top: 1px dashed var(--muted); padding-top: 12px; }
+  .actions:has(> [hidden]) + details.app { border-top: 0; padding-top: 0; }   /* nothing above it */
   details.app summary { cursor: pointer; font-weight: 700; list-style: none; display: flex; align-items: center; gap: 8px; }
   details.app summary::-webkit-details-marker { display: none; }
   details.app summary::before { content: "\25B8"; color: var(--accent); }
@@ -130,6 +131,8 @@
     <p id="about-netplay" hidden>This is a netplay room. Each player runs the game on their own device,
       with their own copy of the game and their own save, and the consoles are linked over the network.
       In the browser, piccolo opens with the host's core and asks for your game.</p>
+    <p id="about-rollback" hidden>This is a netplay room. Each player runs the game on their own device, with the
+      same core and their own copy of the same game. piccolo keeps both devices in step over the network.</p>
     <p id="about">piccoletto is piccolo's companion app. It acts as a remote gamepad and a streaming client. You can
       join and play as long as a seat is free. No sign ups, nothing is logged and nothing is stored once
       the session ends.</p>
@@ -177,26 +180,29 @@ function readLink() {
   // Either case (piccolo shows its links in capitals, so people type them
   // that way; base32 has no case): lowercased from here on.
   const path = /^\/join\/([a-z2-7]{13})\/?$/i.exec(location.pathname);
-  // A netplay LINK room's link has "&m=link&c=<core>" after the token.
-  const hash = /^#([a-z2-7]{26})(?:&m=(link)&c=([a-z0-9_-]{1,32}))?$/i.exec(location.hash);
+  // A netplay room's link has "&m=link&c=<core>" (or m=rollback) after the token.
+  const hash = /^#([a-z2-7]{26})(?:&m=(link|rollback)&c=([a-z0-9_-]{1,32}))?$/i.exec(location.hash);
   if (path === null || hash === null) {
     return null;
   }
   // A beacon other than the default travels with the link.
   const beacon = location.host === DEFAULT_BEACON ? "" : location.host;
   return { room: path[1].toLowerCase(), token: hash[1].toLowerCase(), beacon: beacon,
-           link: hash[2] !== undefined, core: hash[3] === undefined ? "" : hash[3].toLowerCase() };
+           netplay: hash[2] === undefined ? "" : hash[2].toLowerCase(), core: hash[3] === undefined ? "" : hash[3].toLowerCase() };
 }
 
-// A netplay LINK room (Andrés, 2026-12-28: the same page as piccoletto's):
+// A netplay room (Andrés, 2026-12-28: the same page as piccoletto's):
 // piccolo joins it, piccoletto can't. The same panel, with piccolo's names,
 // downloads and links: in the browser with the host's core, or the installed
 // app. piccolo reads the beacon as it is (letters, digits, '-', '.', ':').
+// ROLLBACK has no browser guests yet: the installed app only.
 function showNetplay(link) {
   const named = link.beacon === "" ? "" : "&b=" + link.beacon;
   document.getElementById("web").href = PICCOLO_WEB + link.core + "/#join=" + link.room + "." + link.token + named;
   document.getElementById("about").hidden = true;
-  document.getElementById("about-netplay").hidden = false;
+  const browser = link.netplay !== "rollback";
+  document.getElementById("web").hidden = !browser;
+  document.getElementById(browser ? "about-netplay" : "about-rollback").hidden = false;
   document.getElementById("app-summary").textContent = "Play in piccolo";
   document.getElementById("get-title").textContent = "Get piccolo";
   document.getElementById("open-title").textContent = "Open in piccolo";
@@ -214,7 +220,8 @@ function showNetplay(link) {
   }
   const agent = navigator.userAgent;
   const shown = { windows: false, android: false, linux: false, none: false };
-  part.hidden = /iPhone|iPad|iPod/i.test(agent);   // no piccolo for iOS: the browser only
+  part.hidden = browser && /iPhone|iPad|iPod/i.test(agent);   // no piccolo for iOS: the browser only
+  part.open = !browser;
   if (/Android/i.test(agent)) {
     download.href = PICCOLO_RELEASES + "android-arm64-v8a/piccolo-android-arm64-v8a.apk";
     download.textContent = "Download piccolo for Android (APK)";
@@ -237,7 +244,7 @@ function showNetplay(link) {
   document.getElementById("get-linux").hidden = !shown.linux;
   document.getElementById("get-none").hidden = !shown.none;
   document.getElementById("get-none").textContent =
-    "piccolo isn't available for this system yet. You can play in the browser instead.";
+    "piccolo isn't available for this system yet." + (browser ? " You can play in the browser instead." : "");
   document.getElementById("open-help").hidden = shown.none;
   document.getElementById("open-built").hidden = true;
 }
@@ -259,7 +266,7 @@ function show() {
     return;
   }
   const beacon = link.beacon === "" ? "" : "&b=" + encodeURIComponent(link.beacon);
-  if (link.link) {
+  if (link.netplay !== "") {
     showNetplay(link);
     return;
   }

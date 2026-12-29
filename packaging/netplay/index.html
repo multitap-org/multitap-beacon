@@ -269,12 +269,20 @@ function actions(room) {
   }
   // piccolo reads the beacon as it is (letters, digits, '-', '.', ':').
   const plain = location.host === DEFAULT_BEACON ? "" : "&b=" + location.host;
-  if (room.coreId !== "") {
+  const browser = room.mode === "LINK" && room.coreId !== "";   // ROLLBACK has no browser guests yet
+  if (browser) {
     line.append(button("Play in the browser",
                        PICCOLO_WEB + room.coreId + "/#join=" + room.room + "." + room.token + plain, true));
   }
   if (!/iPhone|iPad|iPod/i.test(navigator.userAgent)) {   // no piccolo for iOS
-    line.append(button("Open in piccolo", "piccolo://join/" + room.room + "#" + room.token + plain, room.coreId === ""));
+    line.append(button("Open in piccolo", "piccolo://join/" + room.room + "#" + room.token + plain, !browser));
+  } else if (!browser) {
+    const none = document.createElement("button");
+    none.className = "btn sm";
+    none.type = "button";
+    none.disabled = true;
+    none.textContent = "Not available on iOS";
+    line.append(none);
   }
   return line;
 }

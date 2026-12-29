@@ -336,9 +336,9 @@ every 20 s, and at once when what the room shows changes (somebody joins or leav
 | 168 | core version | 64 | library_version, UTF-8, may be empty |
 | 232 | core build | 64 | the build id, lowercase hex digits, empty = unknown |
 | 296 | core id | 32 | the core's file name without `_libretro` (a-z, 0-9, `_`, `-`), may be empty: `/play/<core id>/` |
-| 328 | game id | 48 | which game exactly, printable ASCII ("crc32:89abcdef", "serial:NTR-ADAE"), may be empty |
+| 328 | game id | 48 | which game exactly, printable ASCII (ROLLBACK: CRC-32 and size, "crc32:89abcdef-1048576"; LINK also "serial:NTR-ADAE"), may be empty |
 | 376 | group | 32 | LINK between different games: the compatibility group from the core's `netplay.cfg`, printable ASCII; empty = the same game only |
-| 408 | protocol | 32 | what both cores must agree on, printable ASCII; empty = the core version. LINK: netpacket's `protocol_version`; ROLLBACK: whatever its states depend on |
+| 408 | protocol | 32 | what both cores must agree on, printable ASCII; empty = the core version. LINK: netpacket's `protocol_version`; ROLLBACK: `rollback/<NET_ROLLBACK_VERSION>` |
 | 440 | host check | 32 | below; opaque to beacon |
 | 472 | extra | 32 | zero for now. beacon passes it along unread, so a later piccolo can use it without a new beacon |
 
@@ -377,7 +377,8 @@ every 20 s, and at once when what the room shows changes (somebody joins or leav
   that is a multiple of 4 and ignores what it doesn't know. It takes 256 records at most, and skips a record
   that breaks a rule (a new mode, say) without dropping the rest. At 64 rooms the answer is 38 KiB.
 - The link of a listed room is the ordinary one, `https://<beacon>/join/<room>#<token>`, with
-  `&m=link&c=<core id>` after it for LINK and ROLLBACK (the guest brings piccolo) when it has a core id.
+  `&m=link&c=<core id>` (LINK) or `&m=rollback&c=<core id>` (ROLLBACK) after it when it has a core id: the join
+  page then offers piccolo. ROLLBACK has no browser guests yet, so its pages offer the installed app only.
 
 **Ping.** A list shows the real latency from the visitor's own device to each host, measured over a
 throwaway WebRTC connection. The visitor and the host learn each other's address from it, as they would by

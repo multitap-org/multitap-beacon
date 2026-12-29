@@ -123,6 +123,10 @@ static void test_post_text()
                           "Ask to join, and the host lets you in.\",\"color\":16763196}],"
                           "\"allowed_mentions\":{\"parse\":[]}}") == 0,
           "a LINK room's post");
+    room.info.mode = BeaconRoomMode::ROLLBACK;
+    size = beacon_discord_format_post(&room, "https://beacon.example", out, sizeof(out));
+    check(size > 0 && strstr(out, "#abcdefghijklmnopqrstuvwxyz&m=rollback&c=prboom\"") != nullptr,
+          "a ROLLBACK room's link says so");
     room.info.mode = BeaconRoomMode::STREAM;
     snprintf(room.info.title, sizeof(room.info.title), "%s", "@everyone `\" \\ [x](y) <@1>");
     size = beacon_discord_format_post(&room, "https://beacon.example", out, sizeof(out));

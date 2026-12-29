@@ -181,7 +181,7 @@ size_t beacon_discord_format_post(const BeaconPublicRoom* room, const char* publ
     write_plain(&w, room->link.token);
     if (!stream && room->info.core_id[0] != '\0')
     {
-        write_plain(&w, "&m=link&c=");
+        write_plain(&w, room->info.mode == BeaconRoomMode::ROLLBACK ? "&m=rollback&c=" : "&m=link&c=");
         write_plain(&w, room->info.core_id);
     }
     write_plain(&w, "\",\"description\":\"Playing ");

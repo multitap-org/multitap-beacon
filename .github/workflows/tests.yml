@@ -55,10 +55,10 @@ jobs:
           CC: ${{ matrix.cc }}
           CXX: ${{ matrix.cxx }}
         run: cmake -S . -B build -G Ninja -DMULTITAP_WARNINGS_AS_ERRORS=ON ${{ matrix.options }}
+      - run: cmake --build build
       - name: The libFuzzer targets are there
         if: matrix.cxx == 'clang++'
-        run: "cmake --build build --target help | grep beacon_fuzz_rooms:"
-      - run: cmake --build build
+        run: test -x build/beacon_fuzz_rooms
       - run: ctest --test-dir build --output-on-failure -j 2
 
   # The image as image.yml builds it, not published.
