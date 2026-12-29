@@ -57,7 +57,7 @@ jobs:
         run: cmake -S . -B build -G Ninja -DMULTITAP_WARNINGS_AS_ERRORS=ON ${{ matrix.options }}
       - name: The libFuzzer targets are there
         if: matrix.cxx == 'clang++'
-        run: cmake --build build --target help | grep -q beacon_fuzz_rooms:
+        run: "cmake --build build --target help | grep beacon_fuzz_rooms:"
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure -j 2
 
