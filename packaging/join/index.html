@@ -108,6 +108,18 @@
     <p>If it says it couldn't connect, your network and the host's can't reach each other directly.
       The beacon only introduces you to the host. It never relays the game.</p>
   </section>
+  <section class="panel join" id="link-ok" hidden>
+    <div class="actions">
+      <a class="btn primary" id="link-web" href="#">Play in the browser</a>
+      <a class="btn" id="link-app" href="#">Open in piccolo</a>
+    </div>
+    <p>This is a netplay room. Each player runs the game on their own device, with their own game and
+      their own save, and the consoles are linked over the network. Have your copy of the game ready.</p>
+    <p>In the browser, piccolo opens with the host's core and asks for your game. Open in piccolo works
+      when piccolo is installed on this device; your browser asks if it can open it.</p>
+    <p>If it says it couldn't connect, your network and the host's can't reach each other directly.
+      The beacon only introduces you to the host. It never relays the game.</p>
+  </section>
   <section class="panel bad" id="ended" hidden>
     <p>Nobody is playing on this link any more. The session ended, or the host made a new link.
       Ask the host for the new one.</p>
@@ -135,6 +147,7 @@
 // The room comes from the path, the token from the part after the # (it never
 // reaches a server, this one included). Nothing is sent from here.
 const PICCOLETTO_WEB = "https://get-piccolo.app/play/piccoletto/";
+const PICCOLO_WEB = "https://get-piccolo.app/play/";   // + <core>/ : piccolo with that core
 const DEFAULT_BEACON = "beacon.get-piccolo.app";
 // The latest piccoletto for each system that has one (sideloaded: not in any
 // store yet). Other systems' builds are one link away, under Other releases.
@@ -147,13 +160,15 @@ function readLink() {
   // Either case (piccolo shows its links in capitals, so people type them
   // that way; base32 has no case): lowercased from here on.
   const path = /^\/join\/([a-z2-7]{13})\/?$/i.exec(location.pathname);
-  const hash = /^#([a-z2-7]{26})$/i.exec(location.hash);
+  // A netplay LINK room's link has "&m=link&c=<core>" after the token.
+  const hash = /^#([a-z2-7]{26})(?:&m=(link)&c=([a-z0-9_-]{1,32}))?$/i.exec(location.hash);
   if (path === null || hash === null) {
     return null;
   }
   // A beacon other than the default travels with the link.
   const beacon = location.host === DEFAULT_BEACON ? "" : location.host;
-  return { room: path[1].toLowerCase(), token: hash[1].toLowerCase(), beacon: beacon };
+  return { room: path[1].toLowerCase(), token: hash[1].toLowerCase(), beacon: beacon,
+           link: hash[2] !== undefined, core: hash[3] === undefined ? "" : hash[3].toLowerCase() };
 }
 
 function show() {
@@ -161,18 +176,33 @@ function show() {
   const state = document.body.dataset.state;
   if (state === "ended" || state === "full") {
     document.getElementById("ok").hidden = true;
+    document.getElementById("link-ok").hidden = true;
     document.getElementById("bad").hidden = true;
     document.getElementById("ended").hidden = state !== "ended";
     document.getElementById("full").hidden = state !== "full";
     return;
   }
   const link = readLink();
-  document.getElementById("ok").hidden = link === null;
+  document.getElementById("ok").hidden = link === null || link.link;
+  document.getElementById("link-ok").hidden = link === null || !link.link;
   document.getElementById("bad").hidden = link !== null;
   if (link === null) {
     return;
   }
   const beacon = link.beacon === "" ? "" : "&b=" + encodeURIComponent(link.beacon);
+  if (link.link) {
+    // A netplay LINK room: piccolo joins it (piccoletto can't), in the
+    // browser with the host's core or in the installed app. piccolo reads
+    // the beacon as it is (a host name's letters, digits, '-', '.' and ':').
+    const named = link.beacon === "" ? "" : "&b=" + link.beacon;
+    const web = PICCOLO_WEB + link.core + "/#join=" + link.room + "." + link.token + named;
+    document.getElementById("link-web").href = web;
+    const own = "join/" + link.room + "#" + link.token + named;
+    // A plain piccolo:// link everywhere: Android's intent filter, Windows'
+    // registry and Linux's .desktop handler open piccolo with it.
+    document.getElementById("link-app").href = "piccolo://" + own;
+    return;
+  }
   const web = PICCOLETTO_WEB + "#join=" + link.room + "." + link.token + beacon;
   document.getElementById("web").href = web;
   // Play in the browser is always the one big button: it works everywhere.
