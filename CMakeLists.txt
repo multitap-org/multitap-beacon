@@ -102,6 +102,7 @@ configure_file(server/beacon_join_noise.h.in "${CMAKE_CURRENT_BINARY_DIR}/genera
 
 # --- The server, as a library (the tests use it) plus main.cpp --------------
 add_library(beacon_core STATIC
+    server/beacon_discord.cpp
     server/beacon_http.cpp
     server/beacon_log.cpp
     server/beacon_random.cpp
@@ -158,6 +159,11 @@ if(BEACON_TESTS)
     beacon_set_flags(beacon_signal_test)
     add_test(NAME signal COMMAND beacon_signal_test)
 
+    add_executable(beacon_discord_test tests/discord_test.cpp)
+    target_link_libraries(beacon_discord_test PRIVATE beacon_core)
+    beacon_set_flags(beacon_discord_test)
+    add_test(NAME discord COMMAND beacon_discord_test)
+
     add_executable(beacon_status_test tests/status_test.cpp)
     target_link_libraries(beacon_status_test PRIVATE beacon_core)
     beacon_set_flags(beacon_status_test)
@@ -204,6 +210,11 @@ if(BEACON_TESTS)
     target_link_libraries(beacon_fuzz_status_replay PRIVATE beacon_core)
     beacon_set_flags(beacon_fuzz_status_replay)
     add_test(NAME fuzz_status_replay COMMAND beacon_fuzz_status_replay)
+
+    add_executable(beacon_fuzz_discord_replay tests/fuzz_discord_replay.cpp tests/fuzz_discord.cpp)
+    target_link_libraries(beacon_fuzz_discord_replay PRIVATE beacon_core)
+    beacon_set_flags(beacon_fuzz_discord_replay)
+    add_test(NAME fuzz_discord_replay COMMAND beacon_fuzz_discord_replay)
 
     # The real libFuzzer target, with Clang and its runtime (Debian/Ubuntu:
     # libclang-rt-<version>-dev).
@@ -266,6 +277,14 @@ if(BEACON_TESTS)
         target_compile_options(beacon_fuzz_http PRIVATE -fsanitize=fuzzer,address,undefined)
         target_link_options(beacon_fuzz_http PRIVATE -fsanitize=fuzzer,address,undefined)
         add_test(NAME fuzz_http COMMAND beacon_fuzz_http -runs=2000000 -seed=1)
+
+        # The parsers are in beacon_discord.cpp with the rest, which needs the server.
+        add_executable(beacon_fuzz_discord tests/fuzz_discord.cpp server/beacon_discord.cpp)
+        target_link_libraries(beacon_fuzz_discord PRIVATE beacon_core)
+        beacon_set_flags(beacon_fuzz_discord)
+        target_compile_options(beacon_fuzz_discord PRIVATE -fsanitize=fuzzer,address,undefined)
+        target_link_options(beacon_fuzz_discord PRIVATE -fsanitize=fuzzer,address,undefined)
+        add_test(NAME fuzz_discord COMMAND beacon_fuzz_discord -runs=2000000 -seed=1)
 
         add_executable(beacon_fuzz_status tests/fuzz_status.cpp server/beacon_status.cpp server/beacon_log.cpp)
         target_include_directories(beacon_fuzz_status PRIVATE server)

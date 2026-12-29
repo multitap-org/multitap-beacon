@@ -4,6 +4,7 @@
 // --stats-interval seconds. SIGINT / SIGTERM stop it
 // (through a signalfd, so there's no signal-handler global).
 
+#include "beacon_discord.h"
 #include "beacon_log.h"
 #include "beacon_net.h"
 #include "beacon_server.h"
@@ -46,6 +47,8 @@ struct Options
     const char* signal_bind = "127.0.0.1";             // the WebSocket listener, behind a TLS proxy
     uint16_t signal_port = DEFAULT_SIGNAL_PORT;        // 0 = no signaling
     BeaconSignalConfig signal_config = {};
+    const char* discord_webhook_file = nullptr;        // --discord-webhook-file, nullptr = the environment's
+    const char* discord_state = nullptr;               // --discord-state, nullptr = none
     BeaconServerConfig config = {};
     BeaconLogLevel log_level = BeaconLogLevel::info;
 };
@@ -92,6 +95,12 @@ static void print_usage(FILE* out)
             "  --public-address IP       the server's public IPv4 or IPv6 address, for a server behind a NAT\n"
             "                            with port forwarding: senders from private addresses are reported\n"
             "                            with it (give it twice for both families; default: off)\n"
+            "  --discord-webhook-file PATH\n"
+            "                            a file with the address of a Discord webhook: public rooms are posted\n"
+            "                            there while they're open. Or put the address in the environment, in\n"
+            "                            BEACON_DISCORD_WEBHOOK. Needs --public-url and curl (default: no posts)\n"
+            "  --discord-state PATH      remembers the posts in this file, so that the ones from before a restart\n"
+            "                            are deleted too (default: off)\n"
             "  --stats-interval SECONDS  log counts this often, 0 = never (default 60)\n"
             "  --status-file PATH        write hosts online and introductions in the last hour to this JSON\n"
             "                            file every 10 s, and their history (7 days, 30 days, a year) to\n"
@@ -375,6 +384,15 @@ static int parse_options(int argc, char** argv, Options* options)
             }
             options->status_file = value;
         }
+        else if (strcmp(name, "--discord-webhook-file") == 0 || strcmp(name, "--discord-state") == 0)
+        {
+            if (value[0] == '\0')
+            {
+                fprintf(stderr, "beacon: %s needs a path\n", name);
+                return 1;
+            }
+            *(strcmp(name, "--discord-state") == 0 ? &options->discord_state : &options->discord_webhook_file) = value;
+        }
         else if (strcmp(name, "--log-level") == 0)
         {
             if (!beacon_log_parse_level(value, &options->log_level))
@@ -463,13 +481,55 @@ static void write_status(BeaconStatus* status, BeaconServer* server, uint64_t no
                          beacon_unix_seconds());
 }
 
-// Everything the loop drives. `signal` and `status` are nullptr when off.
+// The Discord posts, if there's a webhook and everything they need. A bad
+// setting turns them off and says so, but never stops the server.
+static bool open_discord(BeaconDiscord* discord, const Options* options, bool signaling)
+{
+    BeaconDiscordConfig config;
+    bool found = false;
+    const char* address = getenv("BEACON_DISCORD_WEBHOOK");
+    if (options->discord_webhook_file != nullptr)
+    {
+        found = beacon_discord_read_webhook(options->discord_webhook_file, config.webhook, sizeof(config.webhook));
+    }
+    else if (address != nullptr && address[0] != '\0')
+    {
+        found = beacon_discord_webhook_valid(address);
+        if (found)
+        {
+            snprintf(config.webhook, sizeof(config.webhook), "%s", address);
+        }
+        else
+        {
+            beacon_log(BeaconLogLevel::error, "BEACON_DISCORD_WEBHOOK isn't a Discord webhook address");
+        }
+    }
+    unsetenv("BEACON_DISCORD_WEBHOOK");
+    if (!found)
+    {
+        return false;
+    }
+    if (!signaling || options->signal_config.public_url[0] == '\0')
+    {
+        beacon_log(BeaconLogLevel::error, "Discord posts need signaling and --public-url (the address in their links)");
+        return false;
+    }
+    snprintf(config.public_url, sizeof(config.public_url), "%s", options->signal_config.public_url);
+    config.state_path = options->discord_state;
+    beacon_discord_open(discord, &config, beacon_now_ms());
+    beacon_log(BeaconLogLevel::info, "Discord: public rooms are posted%s",
+               options->discord_state != nullptr ? "" : " (no --discord-state: a restart leaves its posts there)");
+    return true;
+}
+
+// Everything the loop drives. `signal`, `status` and `discord` are nullptr when off.
 struct Loop
 {
     BeaconServer* server = nullptr;
     BeaconNet* net = nullptr;
     BeaconSignal* signal = nullptr;
     BeaconStatus* status = nullptr;
+    BeaconDiscord* discord = nullptr;
     int signal_fd = -1;
     int epoll_fd = -1;
     uint32_t stats_interval_seconds = 0;
@@ -557,6 +617,10 @@ static void run(Loop* loop)
             if (loop->signal != nullptr)
             {
                 beacon_signal_tick(loop->signal, now);
+            }
+            if (loop->discord != nullptr)
+            {
+                beacon_discord_tick(loop->discord, loop->signal, now);
             }
             next_tick = now + TICK_MS;
         }
@@ -659,6 +723,12 @@ int main(int argc, char** argv)
         }
     }
 
+    BeaconDiscord discord;
+    if (ready && open_discord(&discord, &options, loop.signal != nullptr))
+    {
+        loop.discord = &discord;
+    }
+
     BeaconStatus status;
     if (options.status_file != nullptr && beacon_status_open(&status, options.status_file, beacon_unix_seconds()))
     {
@@ -678,6 +748,10 @@ int main(int argc, char** argv)
                 log_signal_stats(loop.signal, options.stats_interval_seconds);
             }
         }
+    }
+    if (loop.discord != nullptr)
+    {
+        beacon_discord_close(loop.discord);
     }
     if (loop.status != nullptr)
     {
