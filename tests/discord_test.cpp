@@ -127,6 +127,11 @@ static void test_post_text()
     size = beacon_discord_format_post(&room, "https://beacon.example", out, sizeof(out));
     check(size > 0 && strstr(out, "#abcdefghijklmnopqrstuvwxyz&m=rollback&c=prboom\"") != nullptr,
           "a ROLLBACK room's link says so");
+    room.info.mode = BeaconRoomMode::LINK_CABLE;
+    size = beacon_discord_format_post(&room, "https://beacon.example", out, sizeof(out));
+    check(size > 0 && strstr(out, "#abcdefghijklmnopqrstuvwxyz&m=cable&c=prboom\"") != nullptr &&
+              strstr(out, "plays their own game") != nullptr,
+          "a LINK_CABLE room's link and post say so");
     room.info.mode = BeaconRoomMode::STREAM;
     snprintf(room.info.title, sizeof(room.info.title), "%s", "@everyone `\" \\ [x](y) <@1>");
     size = beacon_discord_format_post(&room, "https://beacon.example", out, sizeof(out));

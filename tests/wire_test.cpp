@@ -585,7 +585,7 @@ static void test_room_info()
         const char* what;
     };
     const Case cases[] = {
-        {0, 3, "an unknown mode"},
+        {0, 4, "an unknown mode"},
         {1, 3, "more players in than seats"},
         {2, 17, "17 player seats"},
         {3, 4, "more spectators in than seats"},
@@ -626,6 +626,16 @@ static void test_room_info()
     check(beacon_room_info_encode(&info, again) && beacon_room_info_decode(again, &back), "ROLLBACK with a game id");
     info.game_id[0] = '\0';
     check(!beacon_room_info_encode(&info, again), "nor does it encode without one");
+    info.mode = BeaconRoomMode::LINK_CABLE;
+    check(!beacon_room_info_encode(&info, again), "LINK_CABLE needs a game id too");
+    snprintf(info.game_id, sizeof(info.game_id), "crc32:89abcdef-1048576");
+    check(beacon_room_info_encode(&info, again) && again[0] == 3 && beacon_room_info_decode(again, &back) &&
+              back.mode == BeaconRoomMode::LINK_CABLE,
+          "LINK_CABLE with a game id");
+    memset(again + 328, 0, 48);
+    check(!beacon_room_info_decode(again, &back), "LINK_CABLE without one doesn't decode");
+    again[0] = 1;
+    check(beacon_room_info_decode(again, &back), "the same bytes are fine for LINK");
     info = sample_info();
     memset(info.title, 'x', 64);
     check(beacon_room_info_encode(&info, bytes) && beacon_room_info_decode(bytes, &back) && strlen(back.title) == 64,

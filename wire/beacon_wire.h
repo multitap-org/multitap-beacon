@@ -219,6 +219,7 @@ enum class BeaconRoomMode : uint8_t
     STREAM = 0,     // guests join with piccoletto
     LINK = 1,       // guests join with piccolo
     ROLLBACK = 2,   // guests join with piccolo
+    LINK_CABLE = 3, // guests join with piccolo
 };
 
 // Texts are UTF-8 or ASCII as PROTOCOL.md's table says, and NUL-terminated here.
@@ -235,8 +236,8 @@ struct BeaconRoomInfo
     char core_version[64 + 1] = {};
     char core_build[64 + 1] = {};       // lowercase hex digits
     char core_id[32 + 1] = {};          // the core's file name without _libretro
-    char game_id[48 + 1] = {};          // which game exactly ("crc32:89abcdef-1048576"), never empty for ROLLBACK
-    char group[32 + 1] = {};            // LINK between different games: the compatibility group
+    char game_id[48 + 1] = {};          // which game exactly ("crc32:89abcdef-1048576"), never empty for ROLLBACK and LINK_CABLE
+    char group[32 + 1] = {};            // LINK and LINK_CABLE between different games: the compatibility group
     char protocol[32 + 1] = {};         // what both cores must agree on, "" = the core version
     uint8_t host_check[32] = {};        // tells a guest that it met the listed host
     uint8_t extra[32] = {};             // zero for now

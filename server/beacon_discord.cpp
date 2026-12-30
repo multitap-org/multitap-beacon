@@ -164,6 +164,37 @@ static void write_code(Writer* w, const char* text)
     write_char(w, '`');
 }
 
+// What the link says after the token, for the join page: piccolo's modes only.
+static const char* link_mode(BeaconRoomMode mode)
+{
+    switch (mode)
+    {
+        case BeaconRoomMode::ROLLBACK:
+            return "&m=rollback&c=";
+        case BeaconRoomMode::LINK_CABLE:
+            return "&m=cable&c=";
+        case BeaconRoomMode::LINK:
+        case BeaconRoomMode::STREAM:
+            break;
+    }
+    return "&m=link&c=";
+}
+
+static const char* mode_sentence(BeaconRoomMode mode)
+{
+    switch (mode)
+    {
+        case BeaconRoomMode::STREAM:
+            return ". The host's device streams the game to you.";
+        case BeaconRoomMode::LINK_CABLE:
+            return ". Each player plays their own game, and a link cable joins the consoles.";
+        case BeaconRoomMode::LINK:
+        case BeaconRoomMode::ROLLBACK:
+            break;
+    }
+    return ". Each player runs their own copy of the game.";
+}
+
 size_t beacon_discord_format_post(const BeaconPublicRoom* room, const char* public_url, char* out, size_t capacity)
 {
     Writer w;
@@ -181,15 +212,14 @@ size_t beacon_discord_format_post(const BeaconPublicRoom* room, const char* publ
     write_plain(&w, room->link.token);
     if (!stream && room->info.core_id[0] != '\0')
     {
-        write_plain(&w, room->info.mode == BeaconRoomMode::ROLLBACK ? "&m=rollback&c=" : "&m=link&c=");
+        write_plain(&w, link_mode(room->info.mode));
         write_plain(&w, room->info.core_id);
     }
     write_plain(&w, "\",\"description\":\"Playing ");
     write_code(&w, room->info.title);
     write_plain(&w, " with ");
     write_code(&w, room->info.core_name);
-    write_plain(&w, stream ? ". The host's device streams the game to you."
-                           : ". Each player runs their own copy of the game.");
+    write_plain(&w, mode_sentence(room->info.mode));
     write_plain(&w, " Ask to join, and the host lets you in.\",\"color\":");
     char color[16];
     snprintf(color, sizeof(color), "%d", EMBED_COLOR);

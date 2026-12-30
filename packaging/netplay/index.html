@@ -113,8 +113,9 @@
     <p>The list couldn't be loaded. This page tries again on its own.</p>
   </section>
   <noscript><section class="panel note"><p>This page needs JavaScript to show the rooms.</p></section></noscript>
-  <p class="fine">In a LINK or ROLLBACK room, each player runs the game on their own device with their own copy of it.
-    In a STREAM room, the host's device runs the game and sends you the picture.</p>
+  <p class="fine">In a PASSTHROUGH or ROLLBACK room, each player runs the game on their own device with their own
+    copy of it. In a LINK CABLE room, each player plays their own game, and a link cable joins the consoles. In a
+    STREAM room, the host's device runs the game and sends you the picture.</p>
   <p class="fine">The ping is measured from your device to the host's over a short direct connection, so the two
     devices see each other's internet address, the same as when you join. The beacon only introduces them. It never
     relays a game.</p>
@@ -145,7 +146,8 @@ const HEAD_SIZE = 16;
 const RECORD_MIN = 600;
 const RECORD_MAX = 2048;
 const MAX_RECORDS = 256;
-const MODES = ["STREAM", "LINK", "ROLLBACK"];
+// As piccolo's NETPLAY window names them.
+const MODES = ["STREAM", "PASSTHROUGH", "ROLLBACK", "LINK CABLE"];
 
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
@@ -231,8 +233,12 @@ function seatsText(room) {
 // until its list is here, or when it can't be read: the id is the folder then.
 let playCores = null;
 
-// The room's core on Play, or "" without one: no browser button.
+// The room's core on Play, or "" without one: no browser button. LINK CABLE
+// isn't in the browser yet.
 function playFolder(room) {
+  if (room.mode === "LINK CABLE") {
+    return "";
+  }
   if (playCores === null) {
     return room.coreId;
   }

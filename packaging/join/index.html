@@ -134,6 +134,8 @@
     <p id="about-rollback" hidden>This is a netplay room. Each player runs the game on their own device, with the
       same core and their own copy of the same game. piccolo keeps both devices in step over the network.
       <span class="in-browser">In the browser, piccolo opens with the host's core and asks for your game.</span></p>
+    <p id="about-cable" hidden>This is a netplay room. Each player plays their own game with their own save, and a
+      link cable joins the consoles over the network. You need your own copy of the host's game too.</p>
     <p id="not-in-browser" hidden>This core can't be played in the browser yet. Use the installed piccolo.</p>
     <p id="about">piccoletto is piccolo's companion app. It acts as a remote gamepad and a streaming client. You can
       join and play as long as a seat is free. No sign ups, nothing is logged and nothing is stored once
@@ -183,8 +185,8 @@ function readLink() {
   // Either case (piccolo shows its links in capitals, so people type them
   // that way; base32 has no case): lowercased from here on.
   const path = /^\/join\/([a-z2-7]{13})\/?$/i.exec(location.pathname);
-  // A netplay room's link has "&m=link&c=<core>" (or m=rollback) after the token.
-  const hash = /^#([a-z2-7]{26})(?:&m=(link|rollback)&c=([a-z0-9_-]{1,32}))?$/i.exec(location.hash);
+  // A netplay room's link has "&m=link&c=<core>" (or m=rollback, m=cable) after the token.
+  const hash = /^#([a-z2-7]{26})(?:&m=(link|rollback|cable)&c=([a-z0-9_-]{1,32}))?$/i.exec(location.hash);
   if (path === null || hash === null) {
     return null;
   }
@@ -192,6 +194,21 @@ function readLink() {
   const beacon = location.host === DEFAULT_BEACON ? "" : location.host;
   return { room: path[1].toLowerCase(), token: hash[1].toLowerCase(), beacon: beacon,
            netplay: hash[2] === undefined ? "" : hash[2].toLowerCase(), core: hash[3] === undefined ? "" : hash[3].toLowerCase() };
+}
+
+// No browser button: only the installed piccolo is offered, and `reason` is
+// the start of the sentence that says why.
+function hideBrowser(reason) {
+  document.getElementById("web").hidden = true;
+  for (const sentence of document.querySelectorAll(".in-browser")) {
+    sentence.hidden = true;
+  }
+  const line = document.getElementById("not-in-browser");
+  line.hidden = false;
+  line.textContent = reason + (document.getElementById("app-part").hidden ?
+    ", and piccolo isn't available for this system." : ". Use the installed piccolo.");
+  document.getElementById("get-none").textContent = "piccolo isn't available for this system yet.";
+  document.getElementById("app-part").open = true;
 }
 
 // Play's list of cores says which folder has this one, or that it isn't
@@ -212,17 +229,7 @@ async function checkPlayCore(link, rest) {
     document.getElementById("web").href = PICCOLO_WEB + cores[link.core] + rest;
     return;
   }
-  document.getElementById("web").hidden = true;
-  for (const sentence of document.querySelectorAll(".in-browser")) {
-    sentence.hidden = true;
-  }
-  document.getElementById("not-in-browser").hidden = false;
-  if (document.getElementById("app-part").hidden) {
-    document.getElementById("not-in-browser").textContent =
-      "This core can't be played in the browser yet, and piccolo isn't available for this system.";
-  }
-  document.getElementById("get-none").textContent = "piccolo isn't available for this system yet.";
-  document.getElementById("app-part").open = true;
+  hideBrowser("This core can't be played in the browser yet");
 }
 
 // A netplay room (Andrés, 2026-12-28: the same page as piccoletto's):
@@ -236,7 +243,8 @@ function showNetplay(link) {
   const rest = "/#join=" + link.room + "." + link.token + (rollback ? "&m=rollback" : "") + named;
   document.getElementById("web").href = PICCOLO_WEB + link.core + rest;
   document.getElementById("about").hidden = true;
-  document.getElementById(rollback ? "about-rollback" : "about-netplay").hidden = false;
+  const about = { link: "about-netplay", rollback: "about-rollback", cable: "about-cable" };
+  document.getElementById(about[link.netplay]).hidden = false;
   document.getElementById("app-summary").textContent = "Play in piccolo";
   document.getElementById("get-title").textContent = "Get piccolo";
   document.getElementById("open-title").textContent = "Open in piccolo";
@@ -280,7 +288,11 @@ function showNetplay(link) {
     "piccolo isn't available for this system yet. You can play in the browser instead.";
   document.getElementById("open-help").hidden = shown.none;
   document.getElementById("open-built").hidden = true;
-  checkPlayCore(link, rest);
+  if (link.netplay === "cable") {
+    hideBrowser("LINK CABLE can't be played in the browser yet");
+  } else {
+    checkPlayCore(link, rest);
+  }
 }
 
 function show() {

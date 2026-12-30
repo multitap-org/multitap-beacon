@@ -330,7 +330,7 @@ every 20 s, and at once when what the room shows changes (somebody joins or leav
 
 | offset | field | size | |
 |---|---|---|---|
-| 0 | mode | 1 | 0 STREAM (guests join with piccoletto), 1 LINK, 2 ROLLBACK (guests join with piccolo) |
+| 0 | mode | 1 | 0 STREAM (guests join with piccoletto), 1 LINK (PASSTHROUGH in piccolo), 2 ROLLBACK, 3 LINK_CABLE (guests join with piccolo) |
 | 1 | players in, player seats, spectators in, spectator seats | 4 | guests only, in every mode: the host is in none of them (LINK with 4 consoles has 3 player seats). The rules of the seats upload (each 0-16, no more in than seats, at least one seat) |
 | 5 | zero | 3 | |
 | 8 | title | 64 | the game's title, UTF-8, not empty |
@@ -339,14 +339,14 @@ every 20 s, and at once when what the room shows changes (somebody joins or leav
 | 168 | core version | 64 | library_version, UTF-8, may be empty |
 | 232 | core build | 64 | the build id, lowercase hex digits, empty = unknown |
 | 296 | core id | 32 | the core's file name without `_libretro` (a-z, 0-9, `_`, `-`), may be empty; Play's `cores.json` has its folder |
-| 328 | game id | 48 | which game exactly, printable ASCII (ROLLBACK: CRC-32 and size, "crc32:89abcdef-1048576"; LINK also "serial:NTR-ADAE"). ROLLBACK needs one; LINK and STREAM may leave it empty |
-| 376 | group | 32 | LINK between different games: the compatibility group from the core's `netplay.cfg`, printable ASCII. A game belongs to one group at most; empty = the same game only |
-| 408 | protocol | 32 | what both cores must agree on, printable ASCII; empty = the core version. LINK: netpacket's `protocol_version`; ROLLBACK: `rollback/<NET_ROLLBACK_VERSION>` |
+| 328 | game id | 48 | which game exactly, printable ASCII (ROLLBACK and LINK_CABLE: CRC-32 and size, "crc32:89abcdef-1048576"; LINK also "serial:NTR-ADAE"). In LINK_CABLE it is the host's game: the guest may play another one. ROLLBACK and LINK_CABLE need one; LINK and STREAM may leave it empty |
+| 376 | group | 32 | LINK and LINK_CABLE between different games: the compatibility group from the core's `netplay.cfg`, printable ASCII. A game belongs to one group at most; empty = the same game only |
+| 408 | protocol | 32 | what both cores must agree on, printable ASCII; empty = the core version. LINK: netpacket's `protocol_version`; ROLLBACK: `rollback/<NET_ROLLBACK_VERSION>`; LINK_CABLE: `cable/<its version>` |
 | 440 | host check | 32 | below; opaque to beacon |
 | 472 | extra | 32 | zero for now. beacon passes it along unread, so a later piccolo can use it without a new beacon |
 
 - **Text rules.** Broken UTF-8, a control character, a byte after the padding starts, or a value outside its
-  field's alphabet isn't a PUBLISH at all (1002), and neither is ROLLBACK without a game id. What well-formed text may not say gets REFUSED 8: characters
+  field's alphabet isn't a PUBLISH at all (1002), and neither is ROLLBACK or LINK_CABLE without a game id. What well-formed text may not say gets REFUSED 8: characters
   nobody sees or that turn the text around (zero width, bidirectional controls, private use, blanks other than
   the space and the ideographic space),
   more than two combining marks in a row, a space at either end, `://`, `www.`, and a word with a dot
@@ -380,8 +380,9 @@ every 20 s, and at once when what the room shows changes (somebody joins or leav
   that is a multiple of 4 and ignores what it doesn't know. It takes 256 records at most, and skips a record
   that breaks a rule (a new mode, say) without dropping the rest. At 64 rooms the answer is 38 KiB.
 - The link of a listed room is the ordinary one, `https://<beacon>/join/<room>#<token>`, with
-  `&m=link&c=<core id>` (LINK) or `&m=rollback&c=<core id>` (ROLLBACK) after it when it has a core id: the join
-  page then offers piccolo, in the browser with that core or the installed app.
+  `&m=link&c=<core id>` (LINK), `&m=rollback&c=<core id>` (ROLLBACK) or `&m=cable&c=<core id>` (LINK_CABLE)
+  after it when it has a core id: the join page then offers piccolo, in the browser with that core or the
+  installed app. LINK_CABLE is for the installed app only for now.
 
 **Ping.** A list shows the real latency from the visitor's own device to each host, measured over a
 throwaway WebRTC connection. The visitor and the host learn each other's address from it, as they would by

@@ -766,16 +766,18 @@ static bool seats_fit(const uint8_t* seats)
            seats[2] <= seats[3] && seats[1] + seats[3] > 0;
 }
 
-// ROLLBACK runs the same game on every device, so the list has to say which.
+// ROLLBACK runs the same game on every device, and LINK_CABLE runs the host's
+// game on the guest's device too, so the list has to say which.
 static bool has_game_id(const BeaconRoomInfo* info)
 {
-    return info->mode != BeaconRoomMode::ROLLBACK || info->game_id[0] != '\0';
+    bool needed = info->mode == BeaconRoomMode::ROLLBACK || info->mode == BeaconRoomMode::LINK_CABLE;
+    return !needed || info->game_id[0] != '\0';
 }
 
 bool beacon_room_info_decode(const uint8_t* data, BeaconRoomInfo* out)
 {
     *out = BeaconRoomInfo{};
-    if (data[INFO_MODE] > static_cast<uint8_t>(BeaconRoomMode::ROLLBACK) || !seats_fit(data + INFO_SEATS) ||
+    if (data[INFO_MODE] > static_cast<uint8_t>(BeaconRoomMode::LINK_CABLE) || !seats_fit(data + INFO_SEATS) ||
         !all_zero(data + INFO_PAD, 3))
     {
         return false;
@@ -810,7 +812,7 @@ bool beacon_room_info_encode(const BeaconRoomInfo* info, uint8_t* out)
     out[INFO_SEATS + 3] = info->spectator_seats;
     memcpy(out + INFO_HOST_CHECK, info->host_check, sizeof(info->host_check));
     memcpy(out + INFO_EXTRA, info->extra, sizeof(info->extra));
-    return info->mode <= BeaconRoomMode::ROLLBACK && seats_fit(out + INFO_SEATS) &&
+    return info->mode <= BeaconRoomMode::LINK_CABLE && seats_fit(out + INFO_SEATS) &&
            write_text(info->title, sizeof(info->title) - 1, TextKind::UTF8, true, out + INFO_TITLE) &&
            write_text(info->system, sizeof(info->system) - 1, TextKind::UTF8, false, out + INFO_SYSTEM) &&
            write_text(info->core_name, sizeof(info->core_name) - 1, TextKind::UTF8, true, out + INFO_CORE_NAME) &&
