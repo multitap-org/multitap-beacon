@@ -134,7 +134,7 @@
 // core names were written by strangers: they only ever go into textContent.
 
 const PICCOLETTO_WEB = "https://get-piccolo.app/play/piccoletto/";
-const PICCOLO_WEB = "https://get-piccolo.app/play/";   // + <core id>/
+const PICCOLO_WEB = "https://get-piccolo.app/play/";   // + a core's folder
 const DEFAULT_BEACON = "beacon.get-piccolo.app";       // any other travels with the link
 const STUN_PORT = 55430;
 const REFRESH_MS = 15000;
@@ -227,6 +227,32 @@ function seatsText(room) {
   return spectators > 0 ? spectators + " to watch" : "Full";
 }
 
+// The cores Play has: core id -> folder ("mednafen_ngp": "beetle-ngp"). null
+// until its list is here, or when it can't be read: the id is the folder then.
+let playCores = null;
+
+// The room's core on Play, or "" without one: no browser button.
+function playFolder(room) {
+  if (playCores === null) {
+    return room.coreId;
+  }
+  return Object.hasOwn(playCores, room.coreId) ? playCores[room.coreId] : "";
+}
+
+async function loadPlayCores() {
+  try {
+    const answer = await fetch(PICCOLO_WEB + "cores.json");
+    if (answer.ok) {
+      playCores = await answer.json();
+      if (shownRooms.length !== 0) {
+        showRooms(shownRooms);
+      }
+    }
+  } catch (error) {
+    // Play can't be reached: the buttons stay as they are.
+  }
+}
+
 function isFull(room) {
   return room.playersIn >= room.playerSeats && room.spectatorsIn >= room.spectatorSeats;
 }
@@ -269,10 +295,11 @@ function actions(room) {
   }
   // piccolo reads the beacon as it is (letters, digits, '-', '.', ':').
   const plain = location.host === DEFAULT_BEACON ? "" : "&b=" + location.host;
-  const browser = room.coreId !== "";
+  const folder = playFolder(room);
+  const browser = folder !== "";
   if (browser) {
     line.append(button("Play in the browser",
-                       PICCOLO_WEB + room.coreId + "/#join=" + room.room + "." + room.token +
+                       PICCOLO_WEB + folder + "/#join=" + room.room + "." + room.token +
                          (room.mode === "ROLLBACK" ? "&m=rollback" : "") + plain, true));
   }
   if (!/iPhone|iPad|iPod/i.test(navigator.userAgent)) {   // no piccolo for iOS
@@ -308,7 +335,7 @@ function showPing(room) {
 function rowFor(room) {
   const shown = JSON.stringify([room.token, room.name, room.mode, room.playersIn, room.playerSeats, room.spectatorsIn,
                                 room.spectatorSeats, room.title, room.system, room.coreName, room.coreVersion,
-                                room.coreId]);
+                                playFolder(room)]);
   const old = rows.get(room.room);
   if (old !== undefined && old.shown === shown) {
     return old.row;
@@ -696,6 +723,7 @@ setInterval(function () {
   }
 }, REFRESH_MS);
 load();
+loadPlayCores();
 </script>
 </body>
 </html>

@@ -276,7 +276,9 @@ Besides WebSocket, the same listener answers a few plain HTTP/1.1 requests (no U
   the fallback; on a computer a plain `piccoletto://join/<room>?t=<token>` (the installed app's
   handler) beside piccoletto in the browser, the browser first; on iOS the browser only
   (`https://get-piccolo.app/play/piccoletto/#join=<room>.<token>`; `&b=<host>` is added for a
-  beacon other than beacon.get-piccolo.app). The page sends nothing.
+  beacon other than beacon.get-piccolo.app). The page sends nothing. For a netplay room it reads
+  `https://get-piccolo.app/play/cores.json` (core id to folder): the browser is offered only for a core that
+  Play has.
 - Cards (with their seats) live in memory only (64 by default, `--max-cards`), and are deleted 60 s after their
   guest room ends (the grace covers a host's reconnect). A card being sent when it's replaced
   or deleted is cut off (the connection closes).
@@ -336,7 +338,7 @@ every 20 s, and at once when what the room shows changes (somebody joins or leav
 | 104 | core name | 64 | library_name, UTF-8, not empty |
 | 168 | core version | 64 | library_version, UTF-8, may be empty |
 | 232 | core build | 64 | the build id, lowercase hex digits, empty = unknown |
-| 296 | core id | 32 | the core's file name without `_libretro` (a-z, 0-9, `_`, `-`), may be empty: `/play/<core id>/` |
+| 296 | core id | 32 | the core's file name without `_libretro` (a-z, 0-9, `_`, `-`), may be empty; Play's `cores.json` has its folder |
 | 328 | game id | 48 | which game exactly, printable ASCII (ROLLBACK: CRC-32 and size, "crc32:89abcdef-1048576"; LINK also "serial:NTR-ADAE"). ROLLBACK needs one; LINK and STREAM may leave it empty |
 | 376 | group | 32 | LINK between different games: the compatibility group from the core's `netplay.cfg`, printable ASCII. A game belongs to one group at most; empty = the same game only |
 | 408 | protocol | 32 | what both cores must agree on, printable ASCII; empty = the core version. LINK: netpacket's `protocol_version`; ROLLBACK: `rollback/<NET_ROLLBACK_VERSION>` |

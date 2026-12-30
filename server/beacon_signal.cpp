@@ -1607,12 +1607,14 @@ static void http_base(const BeaconSignal* signal, const BeaconHttpRequest* reque
     }
 }
 
+// get-piccolo.app: Play's list of cores (cores.json), for a netplay room's link.
 static const char PAGE_HEADERS[] =
     "Cache-Control: no-store\r\n"
     "Referrer-Policy: no-referrer\r\n"
     "X-Robots-Tag: noindex\r\n"
     "Content-Security-Policy: default-src 'none'; img-src 'self'; style-src 'self' 'unsafe-inline'; "
-    "font-src 'self'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\r\n";
+    "font-src 'self'; script-src 'unsafe-inline'; connect-src https://get-piccolo.app; "
+    "base-uri 'none'; form-action 'none'\r\n";
 
 // The public rooms' page: a script of its own, the list and the signaling
 // socket of this server, and the sites' visit counter (get-piccolo.app, only
