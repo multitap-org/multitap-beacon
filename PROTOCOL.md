@@ -379,7 +379,7 @@ every 20 s, and at once when what the room shows changes (somebody joins or leav
   that breaks a rule (a new mode, say) without dropping the rest. At 64 rooms the answer is 38 KiB.
 - The link of a listed room is the ordinary one, `https://<beacon>/join/<room>#<token>`, with
   `&m=link&c=<core id>` (LINK) or `&m=rollback&c=<core id>` (ROLLBACK) after it when it has a core id: the join
-  page then offers piccolo. ROLLBACK has no browser guests yet, so its pages offer the installed app only.
+  page then offers piccolo, in the browser with that core or the installed app.
 
 **Ping.** A list shows the real latency from the visitor's own device to each host, measured over a
 throwaway WebRTC connection. The visitor and the host learn each other's address from it, as they would by

@@ -132,7 +132,8 @@
       with their own copy of the game and their own save, and the consoles are linked over the network.
       In the browser, piccolo opens with the host's core and asks for your game.</p>
     <p id="about-rollback" hidden>This is a netplay room. Each player runs the game on their own device, with the
-      same core and their own copy of the same game. piccolo keeps both devices in step over the network.</p>
+      same core and their own copy of the same game. piccolo keeps both devices in step over the network.
+      In the browser, piccolo opens with the host's core and asks for your game.</p>
     <p id="about">piccoletto is piccolo's companion app. It acts as a remote gamepad and a streaming client. You can
       join and play as long as a seat is free. No sign ups, nothing is logged and nothing is stored once
       the session ends.</p>
@@ -195,14 +196,14 @@ function readLink() {
 // piccolo joins it, piccoletto can't. The same panel, with piccolo's names,
 // downloads and links: in the browser with the host's core, or the installed
 // app. piccolo reads the beacon as it is (letters, digits, '-', '.', ':').
-// ROLLBACK has no browser guests yet: the installed app only.
+// A ROLLBACK link says so to piccolo's page, which then asks for no save.
 function showNetplay(link) {
   const named = link.beacon === "" ? "" : "&b=" + link.beacon;
-  document.getElementById("web").href = PICCOLO_WEB + link.core + "/#join=" + link.room + "." + link.token + named;
+  const rollback = link.netplay === "rollback";
+  document.getElementById("web").href =
+    PICCOLO_WEB + link.core + "/#join=" + link.room + "." + link.token + (rollback ? "&m=rollback" : "") + named;
   document.getElementById("about").hidden = true;
-  const browser = link.netplay !== "rollback";
-  document.getElementById("web").hidden = !browser;
-  document.getElementById(browser ? "about-netplay" : "about-rollback").hidden = false;
+  document.getElementById(rollback ? "about-rollback" : "about-netplay").hidden = false;
   document.getElementById("app-summary").textContent = "Play in piccolo";
   document.getElementById("get-title").textContent = "Get piccolo";
   document.getElementById("open-title").textContent = "Open in piccolo";
@@ -220,8 +221,7 @@ function showNetplay(link) {
   }
   const agent = navigator.userAgent;
   const shown = { windows: false, android: false, linux: false, none: false };
-  part.hidden = browser && /iPhone|iPad|iPod/i.test(agent);   // no piccolo for iOS: the browser only
-  part.open = !browser;
+  part.hidden = /iPhone|iPad|iPod/i.test(agent);   // no piccolo for iOS: the browser only
   if (/Android/i.test(agent)) {
     download.href = PICCOLO_RELEASES + "android-arm64-v8a/piccolo-android-arm64-v8a.apk";
     download.textContent = "Download piccolo for Android (APK)";
@@ -244,7 +244,7 @@ function showNetplay(link) {
   document.getElementById("get-linux").hidden = !shown.linux;
   document.getElementById("get-none").hidden = !shown.none;
   document.getElementById("get-none").textContent =
-    "piccolo isn't available for this system yet." + (browser ? " You can play in the browser instead." : "");
+    "piccolo isn't available for this system yet. You can play in the browser instead.";
   document.getElementById("open-help").hidden = shown.none;
   document.getElementById("open-built").hidden = true;
 }

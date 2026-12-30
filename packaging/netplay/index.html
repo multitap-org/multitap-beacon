@@ -269,10 +269,11 @@ function actions(room) {
   }
   // piccolo reads the beacon as it is (letters, digits, '-', '.', ':').
   const plain = location.host === DEFAULT_BEACON ? "" : "&b=" + location.host;
-  const browser = room.mode === "LINK" && room.coreId !== "";   // ROLLBACK has no browser guests yet
+  const browser = room.coreId !== "";
   if (browser) {
     line.append(button("Play in the browser",
-                       PICCOLO_WEB + room.coreId + "/#join=" + room.room + "." + room.token + plain, true));
+                       PICCOLO_WEB + room.coreId + "/#join=" + room.room + "." + room.token +
+                         (room.mode === "ROLLBACK" ? "&m=rollback" : "") + plain, true));
   }
   if (!/iPhone|iPad|iPod/i.test(navigator.userAgent)) {   // no piccolo for iOS
     line.append(button("Open in piccolo", "piccolo://join/" + room.room + "#" + room.token + plain, !browser));
