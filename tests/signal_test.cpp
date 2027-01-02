@@ -768,6 +768,7 @@ static void test_guest_rooms()
     }
     client_send(&h, early, join(5, BeaconRole::GUEST));
     check(expect_refused(&h, early, 5, BeaconRefusal::GUESTS_FULL), "the ninth guest: GUESTS_FULL");
+    check(h.signal.public_joins_total == 0, "a private room's guests aren't counted as a public one's");
 
     // A guest's SIGNAL reaches the host with its index, and back.
     client_send(&h, guests[2], client_frame(0x82, signal_message(5, "offer from guest 2")));
@@ -1399,6 +1400,9 @@ static void test_public_rooms()
     client_send(&h, guest, public_join(1, BeaconRole::GUEST));
     check(expect_public(&h, guest, BeaconSignalingType::JOINED, 1, &m) && m.peer_present == 1, "a guest joins");
     check(expect_public(&h, host, BeaconSignalingType::GUEST_JOINED, 1, &m), "the host hears it");
+    check(h.signal.public_joins_total == 1, "the status file's count of joins has it");
+    beacon_signal_stats_reset(&h.signal);
+    check(h.signal.public_joins_total == 1 && h.signal.stats.public_rooms == 1, "and the log's reset leaves it");
 
     // The host's network changed: a new socket with the owner key takes over.
     h.now += 10000;

@@ -306,6 +306,7 @@ struct BeaconSignalStats
 struct BeaconSignal
 {
     BeaconSignalConfig config = {};
+    uint64_t public_joins_total = 0;    // guests let into a public room since start, never reset (the status file)
     std::vector<BeaconConnection> connections;
     std::vector<uint32_t> free_slots;   // a stack of free connection indexes
     uint32_t free_count = 0;

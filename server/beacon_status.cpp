@@ -108,7 +108,7 @@ static uint32_t saturating_add(uint32_t a, uint64_t b)
 
 // Folds one update into the tier's bucket for `unix_seconds`. Returns true
 // if that started a new bucket.
-static bool ring_record(BeaconStatusRing* ring, BeaconStatusTier tier, uint32_t hosts, uint64_t introductions,
+static bool ring_record(BeaconStatusRing* ring, BeaconStatusTier tier, uint32_t now, uint64_t happened,
                         uint64_t unix_seconds)
 {
     uint64_t bucket = beacon_status_tier_bucket_seconds(tier);
@@ -119,30 +119,30 @@ static bool ring_record(BeaconStatusRing* ring, BeaconStatusTier tier, uint32_t 
     // putting points out of order.
     if (newest != nullptr && newest->start >= start)
     {
-        if (hosts > newest->hosts)
+        if (now > newest->most)
         {
-            newest->hosts = hosts;
+            newest->most = now;
         }
-        newest->introductions = saturating_add(newest->introductions, introductions);
+        newest->total = saturating_add(newest->total, happened);
         return false;
     }
     BeaconStatusPoint point = {
         .start = start,
-        .hosts = hosts,
-        .introductions = saturating_add(0, introductions),
+        .most = now,
+        .total = saturating_add(0, happened),
     };
     ring_push(ring, capacity, &point);
     return true;
 }
 
-// --- history.json, written ------------------------------------------------
+// --- A history, written ---------------------------------------------------
 
 static void append_text(std::string* out, const char* text)
 {
     out->append(text);
 }
 
-void beacon_status_format_history(const BeaconStatus* status, uint64_t unix_seconds, std::string* out)
+void beacon_status_format_history(const BeaconStatusSeries* series, uint64_t unix_seconds, std::string* out)
 {
     char piece[96];
     out->clear();
@@ -151,7 +151,7 @@ void beacon_status_format_history(const BeaconStatus* status, uint64_t unix_seco
     for (uint32_t t = 0; t < BEACON_STATUS_TIER_COUNT; t++)
     {
         BeaconStatusTier tier = tier_at(t);
-        const BeaconStatusRing* ring = &status->rings[t];
+        const BeaconStatusRing* ring = &series->rings[t];
         uint32_t capacity = beacon_status_tier_points(tier);
         snprintf(piece, sizeof(piece), ",\n\"%s\": {\"bucket_seconds\": %" PRIu64 ", \"points\": [",
                  beacon_status_tier_name(tier), beacon_status_tier_bucket_seconds(tier));
@@ -165,7 +165,7 @@ void beacon_status_format_history(const BeaconStatus* status, uint64_t unix_seco
                 continue;
             }
             snprintf(piece, sizeof(piece), "%s[%" PRIu64 ", %" PRIu32 ", %" PRIu32 "]", first ? "" : ", ",
-                     point->start, point->hosts, point->introductions);
+                     point->start, point->most, point->total);
             append_text(out, piece);
             first = false;
         }
@@ -174,7 +174,7 @@ void beacon_status_format_history(const BeaconStatus* status, uint64_t unix_seco
     append_text(out, "}\n");
 }
 
-// --- history.json, read back ----------------------------------------------
+// --- A history, read back --------------------------------------------------
 // A small strict reader for exactly the shape written above (whitespace
 // anywhere between tokens). Nothing else in the file is accepted, so a file
 // edited by hand or cut short starts the history over instead of half-loading.
@@ -248,11 +248,11 @@ static bool reader_number(Reader* reader, uint64_t* value)
     return true;
 }
 
-// [start, hosts, introductions]
-static bool reader_point(Reader* reader, uint64_t* start, uint64_t* hosts, uint64_t* introductions)
+// [start, most, total]
+static bool reader_point(Reader* reader, uint64_t* start, uint64_t* most, uint64_t* total)
 {
     return reader_char(reader, '[') && reader_number(reader, start) && reader_char(reader, ',') &&
-           reader_number(reader, hosts) && reader_char(reader, ',') && reader_number(reader, introductions) &&
+           reader_number(reader, most) && reader_char(reader, ',') && reader_number(reader, total) &&
            reader_char(reader, ']');
 }
 
@@ -278,20 +278,20 @@ static bool reader_tier(Reader* reader, BeaconStatusTier tier, BeaconStatusRing*
     while (true)
     {
         uint64_t start = 0;
-        uint64_t hosts = 0;
-        uint64_t introductions = 0;
-        if (!reader_point(reader, &start, &hosts, &introductions))
+        uint64_t most = 0;
+        uint64_t total = 0;
+        if (!reader_point(reader, &start, &most, &total))
         {
             return false;
         }
         bool ordered = !has_previous || start > previous;
-        if (ordered && start % bucket == 0 && point_in_span(tier, start, unix_seconds) && hosts <= UINT32_MAX &&
-            introductions <= UINT32_MAX)
+        if (ordered && start % bucket == 0 && point_in_span(tier, start, unix_seconds) && most <= UINT32_MAX &&
+            total <= UINT32_MAX)
         {
             BeaconStatusPoint point = {
                 .start = start,
-                .hosts = static_cast<uint32_t>(hosts),
-                .introductions = static_cast<uint32_t>(introductions),
+                .most = static_cast<uint32_t>(most),
+                .total = static_cast<uint32_t>(total),
             };
             ring_push(ring, capacity, &point);
             has_previous = true;
@@ -308,18 +308,18 @@ static bool reader_tier(Reader* reader, BeaconStatusTier tier, BeaconStatusRing*
     }
 }
 
-bool beacon_status_parse_history(BeaconStatus* status, const char* text, size_t size, uint64_t unix_seconds)
+bool beacon_status_parse_history(BeaconStatusSeries* series, const char* text, size_t size, uint64_t unix_seconds)
 {
     for (uint32_t t = 0; t < BEACON_STATUS_TIER_COUNT; t++)
     {
-        ring_clear(&status->rings[t]);
+        ring_clear(&series->rings[t]);
     }
     Reader reader = {.at = text, .end = text + size};
     uint64_t updated = 0;
     bool ok = reader_char(&reader, '{') && reader_key(&reader, "updated") && reader_number(&reader, &updated);
     for (uint32_t t = 0; ok && t < BEACON_STATUS_TIER_COUNT; t++)
     {
-        ok = reader_char(&reader, ',') && reader_tier(&reader, tier_at(t), &status->rings[t], unix_seconds);
+        ok = reader_char(&reader, ',') && reader_tier(&reader, tier_at(t), &series->rings[t], unix_seconds);
     }
     ok = ok && reader_char(&reader, '}');
     reader_skip_space(&reader);
@@ -328,7 +328,7 @@ bool beacon_status_parse_history(BeaconStatus* status, const char* text, size_t 
     {
         for (uint32_t t = 0; t < BEACON_STATUS_TIER_COUNT; t++)
         {
-            ring_clear(&status->rings[t]);
+            ring_clear(&series->rings[t]);
         }
     }
     return ok;
@@ -395,24 +395,24 @@ static void note_result(bool ok, bool* failing, const std::string* path)
     *failing = !ok;
 }
 
-static bool write_history(BeaconStatus* status, uint64_t unix_seconds)
+static bool write_history(BeaconStatusSeries* series, uint64_t unix_seconds)
 {
-    beacon_status_format_history(status, unix_seconds, &status->text);
-    bool ok = write_file(&status->history_path, &status->history_temp_path, status->text.data(),
-                         status->text.size());
-    note_result(ok, &status->history_failing, &status->history_path);
+    beacon_status_format_history(series, unix_seconds, &series->text);
+    bool ok = write_file(&series->path, &series->temp_path, series->text.data(), series->text.size());
+    note_result(ok, &series->failing, &series->path);
     if (ok)
     {
-        status->history_written = true;
-        status->history_dirty = false;
+        series->written = true;
+        series->dirty = false;
     }
     return ok;
 }
 
-// Reads history.json back, if there is one.
-static void load_history(BeaconStatus* status, uint64_t unix_seconds)
+// Reads a history back, if there is one.
+static void load_history(BeaconStatusSeries* series, uint64_t unix_seconds)
 {
-    FILE* file = fopen(status->history_path.c_str(), "rb");
+    const char* path = series->path.c_str();
+    FILE* file = fopen(path, "rb");
     if (file == nullptr)
     {
         return;
@@ -424,19 +424,26 @@ static void load_history(BeaconStatus* status, uint64_t unix_seconds)
     fclose(file);
     if (size > BEACON_STATUS_HISTORY_MAX_FILE)
     {
-        beacon_log(BeaconLogLevel::warning, "%s is too big, history starts over", status->history_path.c_str());
+        beacon_log(BeaconLogLevel::warning, "%s is too big, it starts over", path);
     }
-    else if (!beacon_status_parse_history(status, buffer, size, unix_seconds))
+    else if (!beacon_status_parse_history(series, buffer, size, unix_seconds))
     {
-        beacon_log(BeaconLogLevel::warning, "%s isn't readable, history starts over",
-                   status->history_path.c_str());
+        beacon_log(BeaconLogLevel::warning, "%s isn't readable, it starts over", path);
     }
     else
     {
-        beacon_log(BeaconLogLevel::info, "history read back: %" PRIu32 " / %" PRIu32 " / %" PRIu32 " points",
-                   status->rings[0].count, status->rings[1].count, status->rings[2].count);
+        beacon_log(BeaconLogLevel::info, "%s read back: %" PRIu32 " / %" PRIu32 " / %" PRIu32 " points", path,
+                   series->rings[0].count, series->rings[1].count, series->rings[2].count);
     }
     delete[] buffer;
+}
+
+static void open_series(BeaconStatusSeries* series, const std::string* path, uint64_t unix_seconds)
+{
+    series->path = *path;
+    series->temp_path = *path + ".tmp";
+    series->text.reserve(BEACON_STATUS_HISTORY_MAX_FILE);
+    load_history(series, unix_seconds);
 }
 
 bool beacon_status_open(BeaconStatus* status, const char* path, uint64_t unix_seconds)
@@ -450,25 +457,31 @@ bool beacon_status_open(BeaconStatus* status, const char* path, uint64_t unix_se
     status->temp_path = status->path + ".tmp";
     size_t slash = status->path.rfind('/');
     std::string directory = slash == std::string::npos ? std::string() : status->path.substr(0, slash + 1);
-    status->history_path = directory + "history.json";
-    if (status->history_path == status->path)
+    std::string hosts = directory + "history.json";
+    if (hosts == status->path)
     {
         // A status file called history.json: keep the two apart.
-        status->history_path = directory + "history-points.json";
+        hosts = directory + "history-points.json";
     }
-    status->history_temp_path = status->history_path + ".tmp";
-    status->text.reserve(BEACON_STATUS_HISTORY_MAX_FILE);
-    load_history(status, unix_seconds);
+    std::string rooms = directory + "rooms-history.json";
+    if (rooms == status->path)
+    {
+        rooms = directory + "rooms-history-points.json";
+    }
+    open_series(&status->hosts, &hosts, unix_seconds);
+    open_series(&status->rooms, &rooms, unix_seconds);
     return true;
 }
 
-size_t beacon_status_format(char* out, size_t capacity, uint32_t hosts_online, uint64_t introductions_last_hour,
-                            uint64_t unix_seconds)
+size_t beacon_status_format(char* out, size_t capacity, const BeaconStatusCounts* counts,
+                            uint64_t introductions_last_hour, uint64_t room_joins_last_hour, uint64_t unix_seconds)
 {
     int written = snprintf(out, capacity,
                            "{\"hosts_online\": %" PRIu32 ", \"introductions_last_hour\": %" PRIu64
+                           ", \"public_rooms\": %" PRIu32 ", \"room_joins_last_hour\": %" PRIu64
                            ", \"updated\": %" PRIu64 "}\n",
-                           hosts_online, introductions_last_hour, unix_seconds);
+                           counts->hosts_online, introductions_last_hour, counts->public_rooms, room_joins_last_hour,
+                           unix_seconds);
     if (written <= 0 || static_cast<size_t>(written) >= capacity)
     {
         return 0;
@@ -476,46 +489,55 @@ size_t beacon_status_format(char* out, size_t capacity, uint32_t hosts_online, u
     return static_cast<size_t>(written);
 }
 
-bool beacon_status_update(BeaconStatus* status, uint32_t hosts_online, uint64_t intros_total,
-                          uint64_t unix_seconds)
+// Records one update (`now` there at once, the counter at `total`) and writes
+// the history when a 15-minute bucket starts. Returns how many happened in
+// the last hour.
+static uint64_t update_series(BeaconStatusSeries* series, uint32_t now, uint64_t total, uint64_t unix_seconds)
 {
     // The ring holds the last HOUR_SAMPLES + 1 values; the oldest one is an
     // hour ago once it's full (before that: since start).
     constexpr uint32_t slots = BEACON_STATUS_HOUR_SAMPLES + 1;
-    status->samples[status->next_sample] = intros_total;
-    status->next_sample = (status->next_sample + 1) % slots;
-    if (status->sample_count < slots)
+    series->samples[series->next_sample] = total;
+    series->next_sample = (series->next_sample + 1) % slots;
+    if (series->sample_count < slots)
     {
-        status->sample_count++;
+        series->sample_count++;
     }
-    uint32_t oldest = status->sample_count < slots ? 0 : status->next_sample;
-    uint64_t last_hour = intros_total - status->samples[oldest];
+    uint32_t oldest = series->sample_count < slots ? 0 : series->next_sample;
+    uint64_t last_hour = total - series->samples[oldest];
 
-    // Introductions since the previous update go into the history.
-    uint64_t new_intros = 0;
-    if (status->has_last_intros && intros_total >= status->last_intros_total)
+    // What happened since the previous update goes into the history.
+    uint64_t happened = 0;
+    if (series->has_last && total >= series->last_total)
     {
-        new_intros = intros_total - status->last_intros_total;
+        happened = total - series->last_total;
     }
-    status->last_intros_total = intros_total;
-    status->has_last_intros = true;
+    series->last_total = total;
+    series->has_last = true;
     bool new_bucket = false;
     for (uint32_t t = 0; t < BEACON_STATUS_TIER_COUNT; t++)
     {
-        bool started = ring_record(&status->rings[t], tier_at(t), hosts_online, new_intros, unix_seconds);
+        bool started = ring_record(&series->rings[t], tier_at(t), now, happened, unix_seconds);
         if (t == static_cast<uint32_t>(BeaconStatusTier::week) && started)
         {
             new_bucket = true;
         }
     }
-    status->history_dirty = true;
-    if (new_bucket || !status->history_written)
+    series->dirty = true;
+    if (new_bucket || !series->written)
     {
-        write_history(status, unix_seconds);
+        write_history(series, unix_seconds);
     }
+    return last_hour;
+}
 
-    char text[160];
-    size_t size = beacon_status_format(text, sizeof(text), hosts_online, last_hour, unix_seconds);
+bool beacon_status_update(BeaconStatus* status, const BeaconStatusCounts* counts, uint64_t unix_seconds)
+{
+    uint64_t intros = update_series(&status->hosts, counts->hosts_online, counts->intros_total, unix_seconds);
+    uint64_t joins = update_series(&status->rooms, counts->public_rooms, counts->room_joins_total, unix_seconds);
+
+    char text[256];
+    size_t size = beacon_status_format(text, sizeof(text), counts, intros, joins, unix_seconds);
     bool ok = size != 0 && write_file(&status->path, &status->temp_path, text, size);
     note_result(ok, &status->failing, &status->path);
     return ok;
@@ -523,11 +545,9 @@ bool beacon_status_update(BeaconStatus* status, uint32_t hosts_online, uint64_t 
 
 bool beacon_status_flush(BeaconStatus* status, uint64_t unix_seconds)
 {
-    if (!status->history_dirty)
-    {
-        return true;
-    }
-    return write_history(status, unix_seconds);
+    bool hosts = !status->hosts.dirty || write_history(&status->hosts, unix_seconds);
+    bool rooms = !status->rooms.dirty || write_history(&status->rooms, unix_seconds);
+    return hosts && rooms;
 }
 
 uint64_t beacon_unix_seconds()

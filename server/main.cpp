@@ -102,7 +102,7 @@ static void print_usage(FILE* out)
             "  --discord-state PATH      remembers the posts in this file, so that the ones from before a restart\n"
             "                            are deleted too (default: off)\n"
             "  --stats-interval SECONDS  log counts this often, 0 = never (default 60)\n"
-            "  --status-file PATH        write hosts online and introductions in the last hour to this JSON\n"
+            "  --status-file PATH        write counts (hosts online, public rooms...) to this JSON\n"
             "                            file every 10 s, and their history (7 days, 30 days, a year) to\n"
             "                            history.json next to it, for the status page (default: off)\n"
             "  --log-level LEVEL         error, warning, info or debug (default info)\n"
@@ -476,10 +476,18 @@ static int open_signal_fd()
     return fd;
 }
 
-static void write_status(BeaconStatus* status, BeaconServer* server, uint64_t now_ms)
+// `signal`: nullptr without the signaling.
+static void write_status(BeaconStatus* status, BeaconServer* server, const BeaconSignal* signal, uint64_t now_ms)
 {
-    beacon_status_update(status, beacon_server_count_hosts(server, now_ms), server->intros_total,
-                         beacon_unix_seconds());
+    BeaconStatusCounts counts = {};
+    counts.hosts_online = beacon_server_count_hosts(server, now_ms);
+    counts.intros_total = server->intros_total;
+    if (signal != nullptr)
+    {
+        counts.public_rooms = signal->stats.public_rooms;
+        counts.room_joins_total = signal->public_joins_total;
+    }
+    beacon_status_update(status, &counts, beacon_unix_seconds());
 }
 
 // The Discord posts, if there's a webhook and everything they need. A bad
@@ -560,7 +568,7 @@ static void run(Loop* loop)
     uint64_t next_status = now + BEACON_STATUS_INTERVAL_MS;
     if (loop->status != nullptr)
     {
-        write_status(loop->status, loop->server, now);
+        write_status(loop->status, loop->server, loop->signal, now);
     }
     uint64_t stats_ms = static_cast<uint64_t>(loop->stats_interval_seconds) * 1000u;
     uint64_t next_stats = now + stats_ms;
@@ -627,7 +635,7 @@ static void run(Loop* loop)
         }
         if (loop->status != nullptr && now >= next_status)
         {
-            write_status(loop->status, loop->server, now);
+            write_status(loop->status, loop->server, loop->signal, now);
             next_status = now + BEACON_STATUS_INTERVAL_MS;
         }
         if (stats_ms != 0 && now >= next_stats)

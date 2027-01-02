@@ -1,4 +1,4 @@
-// libFuzzer target for history.json's reader: any text either is refused
+// libFuzzer target for the histories' reader: any text either is refused
 // (leaving the rings empty) or reads into points that write back and read
 // again to exactly the same text.
 
@@ -8,8 +8,8 @@
 #include <string>
 
 // Big structs, kept between runs instead of on the stack.
-static BeaconStatus g_first;
-static BeaconStatus g_second;
+static BeaconStatusSeries g_first;
+static BeaconStatusSeries g_second;
 static std::string g_text;
 static std::string g_again;
 

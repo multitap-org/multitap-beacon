@@ -106,14 +106,17 @@
   <div class="numbers">
     <div class="panel number"><b id="count">?</b><span id="label">clients online</span></div>
     <div class="panel number"><b id="intros">?</b><span id="intros-label">pairings in the last hour</span></div>
+    <div class="panel number" id="rooms-panel" hidden><b id="rooms">?</b><span id="rooms-label">public rooms open</span></div>
+    <div class="panel number" id="joins-panel" hidden><b id="joins">?</b><span id="joins-label">requests to join in the last hour</span></div>
   </div>
   <div class="charts" id="charts"></div>
-  <noscript>This page needs JavaScript to read status.json and history.json.</noscript>
+  <noscript>This page needs JavaScript to read the beacon's numbers.</noscript>
   <section class="panel about" id="lobby">
     <h2>Public netplay rooms</h2>
     <p>The rooms that hosts have opened to everybody are on <a href="/netplay/">their own page</a>, where you can
       ask to join one. A room shows up there only when its host makes it public.</p>
   </section>
+  <div class="charts" id="room-charts"></div>
   <section class="panel about" id="about">
     <h2>What the beacon is</h2>
     <p>At home, piccolo and piccoletto find each other on your own network and never use the beacon.
@@ -134,7 +137,8 @@
         the core, the free seats) and the public link to join it. The room gets a made-up name, never the
         device's. A private room's link never reaches the beacon.</dd>
       <dt>What it keeps</dt>
-      <dd>The beacon itself keeps only the counts on this page: how many piccolos are online and how many introductions it made.
+      <dd>The beacon itself keeps only the counts on this page: how many piccolos are online, how many introductions it made,
+        how many public rooms are open and how many requests to join them it passed on.
         No accounts, no names, no addresses, no ids, nothing on disk but those counts and, while a public room is
         open, which Discord message announces it.</dd>
       <dt>The web server in front</dt>
@@ -187,10 +191,18 @@ function axisText(text, x, y, align) {
   return label;
 }
 
-// --- History charts (history.json) -----------------------------------------
-// Three resolutions written by beacon: points are [bucket start, most clients
-// online in the bucket, pairings in the bucket]. Missing buckets (beacon was
-// down) are gaps, not zeros.
+// --- History charts --------------------------------------------------------
+// Two files written by beacon, each with three resolutions: points are
+// [bucket start, the most at once in the bucket, how many happened in it].
+// Missing buckets (beacon was down) are gaps, not zeros.
+
+// `now` names what the line shows, `happened` what is only added up.
+const SERIES = [
+  { file: "history.json", box: "charts", what: "clients online", now: ["client", "clients"],
+    happened: ["pairing", "pairings"], history: null },
+  { file: "rooms-history.json", box: "room-charts", what: "public rooms open", now: ["room", "rooms"],
+    happened: ["request to join", "requests to join"], history: null },
+];
 
 const TIERS = [
   { key: "week", title: "last 7 days" },
@@ -200,7 +212,11 @@ const TIERS = [
 const HISTORY_REFRESH_MS = 300000;
 const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-let lastHistory = null;
+
+// "1 client", "2 clients".
+function counted(n, words) {
+  return n + " " + (n === 1 ? words[0] : words[1]);
+}
 
 function pad2(n) {
   return n < 10 ? "0" + n : String(n);
@@ -287,7 +303,7 @@ function tierPoints(tier) {
   return { bucket: tier.bucket_seconds, points: points };
 }
 
-function drawChart(section, info, data, now) {
+function drawChart(section, series, info, data, now) {
   const head = section.querySelector(".chart-head");
   const plotBox = section.querySelector(".plot-box");
   const tooltip = section.querySelector(".tooltip");
@@ -303,19 +319,19 @@ function drawChart(section, info, data, now) {
     }
   }
   let peak = 0;
-  let pairings = 0;
+  let happened = 0;
   for (const p of byStart.values()) {
     peak = Math.max(peak, p[1]);
-    pairings += p[2];
+    happened += p[2];
   }
 
-  // Head: title left, peak and pairings right.
+  // Head: title left, the peak and the sum right.
   head.replaceChildren();
   const titleBox = document.createElement("div");
   const sumBox = document.createElement("div");
   head.append(titleBox, sumBox);
-  titleBox.appendChild(textSpan(info.title, "title"));
-  sumBox.appendChild(textSpan("peak " + peak + " · " + pairings + (pairings === 1 ? " pairing" : " pairings"), "dim"));
+  titleBox.appendChild(textSpan(series.what + ", " + info.title, "title"));
+  sumBox.appendChild(textSpan("peak " + peak + " · " + counted(happened, series.happened), "dim"));
 
   const width = Math.max(300, Math.min(760, Math.round(plotBox.clientWidth || 760)));
   const height = width < 480 ? 150 : 190;
@@ -333,7 +349,7 @@ function drawChart(section, info, data, now) {
   svg.setAttribute("class", "plot");
   svg.setAttribute("viewBox", "0 0 " + width + " " + height);
   svg.setAttribute("role", "img");
-  svg.setAttribute("aria-label", info.title + ": clients online, peak " + peak + ", " + pairings + " pairings");
+  svg.setAttribute("aria-label", series.what + ", " + info.title + ": peak " + peak + ", " + counted(happened, series.happened));
 
   // Gridlines and y labels (0 and the top two steps keep it quiet).
   for (let i = 0; i <= 4; i++) {
@@ -454,8 +470,8 @@ function drawChart(section, info, data, now) {
       marker.setAttribute("cx", String(x(t)));
       marker.setAttribute("cy", String(y(p[1])));
       marker.style.display = "";
-      lines.push(p[1] + (p[1] === 1 ? " client" : " clients"));
-      lines.push(p[2] + (p[2] === 1 ? " pairing" : " pairings"));
+      lines.push(counted(p[1], series.now));
+      lines.push(counted(p[2], series.happened));
     }
     tooltip.replaceChildren();
     for (let i = 0; i < lines.length; i++) {
@@ -483,9 +499,9 @@ function drawChart(section, info, data, now) {
   plotBox.replaceChildren(svg);
 }
 
-function showHistory() {
-  const box = document.getElementById("charts");
-  if (lastHistory === null) {
+function showHistory(series) {
+  const box = document.getElementById(series.box);
+  if (series.history === null) {
     box.replaceChildren();
     return;
   }
@@ -507,34 +523,38 @@ function showHistory() {
     }
   }
   for (let i = 0; i < TIERS.length; i++) {
-    const data = tierPoints(lastHistory[TIERS[i].key]);
+    const data = tierPoints(series.history[TIERS[i].key]);
     const section = box.children[i];
     section.style.display = data === null ? "none" : "";
     if (data !== null) {
-      drawChart(section, TIERS[i], data, now);
+      drawChart(section, series, TIERS[i], data, now);
     }
   }
 }
 
-async function refreshHistory() {
+async function refreshHistory(series) {
   try {
-    const response = await fetch("history.json", { cache: "no-store" });
+    const response = await fetch(series.file, { cache: "no-store" });
     if (response.ok) {
       const history = await response.json();
       if (history !== null && typeof history === "object") {
-        lastHistory = history;
+        series.history = history;
       }
     }
   } catch (error) {
     // No history (an older beacon, or not written yet): no charts.
   }
-  showHistory();
+  showHistory(series);
+}
+
+function refreshHistories() {
+  SERIES.forEach(refreshHistory);
 }
 
 let resizeTimer = 0;
 window.addEventListener("resize", function () {
   clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(showHistory, 150);
+  resizeTimer = setTimeout(function () { SERIES.forEach(showHistory); }, 150);
 });
 
 // beacon writes status.json every 10 s; older than this, it's not running.
@@ -549,6 +569,8 @@ function show() {
     drawText("count", "?");
     drawText("label", "beacon is not answering");
     drawText("intros", "?");
+    drawText("rooms", "?");
+    drawText("joins", "?");
     drawText("updated", lastStatus === null ? "no status yet" : "down · last update " + ago(now - lastStatus.updated));
     document.getElementById("updated").classList.add("down");
     return;
@@ -559,6 +581,18 @@ function show() {
   const intros = lastStatus.introductions_last_hour;
   drawText("intros", String(intros));
   drawText("intros-label", intros === 1 ? "pairing in the last hour" : "pairings in the last hour");
+  // An older beacon doesn't count its rooms: no panels for them.
+  const rooms = lastStatus.public_rooms;
+  const joins = lastStatus.room_joins_last_hour;
+  const roomsKnown = Number.isInteger(rooms) && rooms >= 0 && Number.isInteger(joins) && joins >= 0;
+  document.getElementById("rooms-panel").hidden = !roomsKnown;
+  document.getElementById("joins-panel").hidden = !roomsKnown;
+  if (roomsKnown) {
+    drawText("rooms", String(rooms));
+    drawText("rooms-label", rooms === 1 ? "public room open" : "public rooms open");
+    drawText("joins", String(joins));
+    drawText("joins-label", joins === 1 ? "request to join in the last hour" : "requests to join in the last hour");
+  }
   drawText("updated", "up · updated " + ago(now - lastStatus.updated));
   document.getElementById("updated").classList.remove("down");
 }
@@ -599,8 +633,8 @@ async function refresh() {
 
 refresh();
 setInterval(refresh, REFRESH_MS);
-refreshHistory();
-setInterval(refreshHistory, HISTORY_REFRESH_MS);
+refreshHistories();
+setInterval(refreshHistories, HISTORY_REFRESH_MS);
 setInterval(show, 1000);
 </script>
 </body>

@@ -825,6 +825,7 @@ static bool handle_join_guest(BeaconSignal* signal, uint32_t index, const Beacon
     connection->rooms[connection->room_count++] = slot;
     signal->stats.joins++;
     signal->stats.guest_joins++;
+    signal->public_joins_total += room->public_room != BEACON_SIGNAL_NONE ? 1 : 0;
     send_message(signal, room->host, BeaconSignalingType::GUEST_JOINED, &room->id, static_cast<uint8_t>(guest),
                  now_ms);
     send_message(signal, index, BeaconSignalingType::JOINED, &room->id, 1, now_ms);

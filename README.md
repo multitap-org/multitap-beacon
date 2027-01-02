@@ -174,19 +174,23 @@ server; use a VPS then.
 
 `packaging/status/` is a public page that shows how many clients are online
 on the beacon right now and how many pairings (introductions) it made in the
-last hour, with charts of the last 7 days, 30 days and 12 months below.
+last hour, how many public rooms are open and how many requests to join one it
+passed on in the last hour, with charts of the last 7 days, 30 days and 12
+months below.
 beacon itself doesn't serve this page (its only HTTP is the guest links'
 `/join/` and the public rooms' `/netplay/`, below): with `--status-file PATH` it writes counts
 (never ids or addresses) every 10 seconds, replacing the file atomically:
 
 ```json
-{"hosts_online": 12, "introductions_last_hour": 40, "updated": 1795000000}
+{"hosts_online": 12, "introductions_last_hour": 40, "public_rooms": 2, "room_joins_last_hour": 5, "updated": 1795000000}
 ```
 
 and `history.json` in the same directory, every 15 minutes and when it stops:
 three rings of `[bucket start, most hosts online in it, introductions in it]`
 (15-minute buckets for a week, hours for 30 days, UTC days for a year),
-about 60 KiB when full. beacon reads it back when it starts, so the charts
+about 60 KiB when full. `rooms-history.json` is the same for the public rooms:
+`[bucket start, most rooms open in it, requests to join in it]`. beacon reads
+both back when it starts, so the charts
 survive restarts as long as the directory does; buckets while beacon was down
 show as gaps.
 
@@ -201,8 +205,8 @@ show as gaps.
 host registered over IPv4 and IPv6 counts once, two piccolos behind one public
 IP count twice. The page reads `status.json` next to itself every 30 seconds
 and says the beacon isn't answering when the file is older than a minute. Any
-web server that serves `index.html`, `_site/`, the status file and
-`history.json` from one directory works.
+web server that serves `index.html`, `_site/`, the status file and the two
+histories from one directory works.
 
 The page has the look all piccolo websites share (the sites bar, the footer,
 Fredoka + IBM Plex Mono; piccolo-site's `assets/README.md`) from its own copy,
@@ -237,7 +241,7 @@ and in the Caddyfile (`index.html` and `_site/` copied to `/srv/beacon-status`):
 
 ```
 beacon.example.org {
-    @data path /status.json /history.json
+    @data path /status.json /history.json /rooms-history.json
     handle @data {
         root * /run/beacon
         header Cache-Control no-store
@@ -397,7 +401,7 @@ symmetric NAT early.
 --public-address IP       the server's public IPv4 or IPv6 address, for a server behind a NAT
                           with port forwarding (give it twice for both families; default: off)
 --stats-interval SECONDS  log counts this often, 0 = never (default 60)
---status-file PATH        write hosts online and introductions in the last hour to this JSON
+--status-file PATH        write counts (hosts online, public rooms...) to this JSON
                           file every 10 s, for the status page (default: off)
 --discord-webhook-file PATH
                           a file with a Discord webhook's address (or BEACON_DISCORD_WEBHOOK in the

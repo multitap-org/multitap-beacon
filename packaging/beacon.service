@@ -9,7 +9,7 @@
 #   RuntimeDirectory=beacon
 #   RuntimeDirectoryMode=0755
 #   RuntimeDirectoryPreserve=yes
-# (history.json, the charts, lands next to status.json; /run keeps it across
+# (history.json and rooms-history.json, the charts, land next to status.json; /run keeps it across
 # beacon restarts but not reboots: see the README for a state directory.)
 
 [Unit]

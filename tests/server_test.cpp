@@ -661,18 +661,22 @@ static void test_count_hosts()
 
 static void test_status_file()
 {
-    char text[160];
-    size_t size = beacon_status_format(text, sizeof(text), 12, 40, 1795000000);
-    const char* expected = "{\"hosts_online\": 12, \"introductions_last_hour\": 40, \"updated\": 1795000000}\n";
+    char text[256];
+    BeaconStatusCounts counts = {.hosts_online = 12, .public_rooms = 2};
+    size_t size = beacon_status_format(text, sizeof(text), &counts, 40, 5, 1795000000);
+    const char* expected = "{\"hosts_online\": 12, \"introductions_last_hour\": 40, \"public_rooms\": 2, "
+                           "\"room_joins_last_hour\": 5, \"updated\": 1795000000}\n";
     check(size == strlen(expected) && strcmp(text, expected) == 0, "status JSON format");
-    check(beacon_status_format(text, 10, 12, 40, 1795000000) == 0, "status JSON that doesn't fit is refused");
+    check(beacon_status_format(text, 10, &counts, 40, 5, 1795000000) == 0, "status JSON that doesn't fit is refused");
 
     // Written next to the test binary (ctest runs in the build directory).
     BeaconStatus status;
     check(beacon_status_open(&status, "status_test.json", 1), "status opens");
     // Before the ring is full: since the first sample.
-    check(beacon_status_update(&status, 3, 100, 1), "status writes");
-    check(beacon_status_update(&status, 3, 105, 2), "status writes again");
+    counts = {.hosts_online = 3, .intros_total = 100};
+    check(beacon_status_update(&status, &counts, 1), "status writes");
+    counts.intros_total = 105;
+    check(beacon_status_update(&status, &counts, 2), "status writes again");
     FILE* file = fopen("status_test.json", "rb");
     size_t got = 0;
     if (file != nullptr)
@@ -692,7 +696,8 @@ static void test_status_file()
     // A full ring: the last hour is the last 360 updates.
     for (uint64_t i = 0; i < 1000; i++)
     {
-        beacon_status_update(&status, 0, 1000 + i * 2, 3 + i);
+        counts.intros_total = 1000 + i * 2;
+        beacon_status_update(&status, &counts, 3 + i);
     }
     file = fopen("status_test.json", "rb");
     got = 0;
@@ -705,10 +710,11 @@ static void test_status_file()
     check(strstr(text, "\"introductions_last_hour\": 720,") != nullptr, "introductions over the last hour");
     remove("status_test.json");
     remove("history.json");
+    remove("rooms-history.json");
 
     BeaconStatus bad;
     check(beacon_status_open(&bad, "/nonexistent-dir/status.json", 1), "status opens a bad path");
-    check(!beacon_status_update(&bad, 1, 1, 1), "a write that fails returns false");
+    check(!beacon_status_update(&bad, &counts, 1), "a write that fails returns false");
     check(bad.failing, "a failing write is remembered (logged once)");
 }
 
