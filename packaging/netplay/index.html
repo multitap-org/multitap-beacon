@@ -24,6 +24,13 @@
   .btn.sm { min-height: 0; padding: 5px 12px; font-size: 12px; box-shadow: 3px 3px 0 var(--shadow); white-space: nowrap; }
   .btn.sm:hover { box-shadow: 1px 1px 0 var(--shadow); }
   .btn[disabled], .btn[disabled]:hover { opacity: 0.5; cursor: not-allowed; transform: none; box-shadow: 3px 3px 0 var(--shadow); }
+  /* JOIN's choice: in the browser or in the installed app */
+  .ways { position: fixed; inset: auto; margin: 0; padding: 8px; min-width: 230px; border: 2px solid var(--edge);
+    background: var(--card); color: var(--text); box-shadow: 4px 4px 0 var(--shadow); }
+  .ways a { display: block; padding: 9px 12px; color: var(--text); text-decoration: none; font-weight: 700; }
+  .ways a small { display: block; color: var(--muted); font-weight: 400; }
+  .ways a:hover, .ways a:focus-visible { background: var(--accent); color: var(--on-accent); }
+  .ways a:hover small, .ways a:focus-visible small { color: inherit; }
   .note { padding: 20px 22px; }
   .note p { margin: 0; color: var(--muted); }
   .fine { margin: 0; font-size: 0.85em; color: var(--muted); max-width: 80ch; }
@@ -282,43 +289,114 @@ function button(text, href, primary) {
   return a;
 }
 
+// iOS and macOS have neither app. (An iPad says it is a Mac.)
+const NO_APPS = /iPhone|iPad|iPod|Macintosh/i.test(navigator.userAgent);
+const ANDROID = /Android/i.test(navigator.userAgent);
+
+// The ways into a room from this device, the browser's first: piccoletto for
+// STREAM, piccolo for the other modes, where each player runs the game.
+function waysIn(room) {
+  // piccolo reads the beacon as it is (letters, digits, '-', '.', ':').
+  const plain = location.host === DEFAULT_BEACON ? "" : "&b=" + location.host;
+  const coded = location.host === DEFAULT_BEACON ? "" : "&b=" + encodeURIComponent(location.host);
+  const ways = [];
+  if (room.mode === "STREAM") {
+    const web = PICCOLETTO_WEB + "#join=" + room.room + "." + room.token + coded;
+    const link = "join/" + room.room + "?t=" + room.token + coded;
+    ways.push({ text: "Join in the browser", note: "There is nothing to install.", href: web });
+    if (!NO_APPS) {
+      // Android opens the browser's way by itself when the app isn't there.
+      ways.push({ text: "Join in piccoletto", note: "The app has to be installed.",
+                  href: ANDROID ? "intent://" + link + "#Intent;scheme=piccoletto;package=site.multitap.piccoletto;" +
+                                  "S.browser_fallback_url=" + encodeURIComponent(web) + ";end" : "piccoletto://" + link });
+    }
+    return ways;
+  }
+  const folder = playFolder(room);
+  if (folder !== "" && room.mode !== "LINK CABLE") {   // (not in the browser yet)
+    ways.push({ text: "Join in the browser", note: "There is nothing to install.",
+                href: PICCOLO_WEB + folder + "/#join=" + room.room + "." + room.token +
+                      (room.mode === "ROLLBACK" ? "&m=rollback" : "") + plain });
+  }
+  if (!NO_APPS) {
+    ways.push({ text: "Join in piccolo", note: "The app has to be installed.",
+                href: "piccolo://join/" + room.room + "#" + room.token + plain });
+  }
+  return ways;
+}
+
+function deadButton(text) {
+  const none = document.createElement("button");
+  none.className = "btn sm";
+  none.type = "button";
+  none.disabled = true;
+  none.textContent = text;
+  return none;
+}
+
+// JOIN with its ways in a menu under it. (A popover: the table's own scroll
+// would cut a plain one, and the browser closes it with Esc or a tap outside.)
+function joinMenu(ways) {
+  const menu = document.createElement("div");
+  menu.className = "ways";
+  menu.popover = "auto";
+  for (const way of ways) {
+    const a = document.createElement("a");
+    const note = document.createElement("small");
+    a.href = way.href;
+    a.textContent = way.text;
+    note.textContent = way.note;
+    a.append(note);
+    a.addEventListener("click", function () { menu.hidePopover(); });
+    menu.append(a);
+  }
+  const join = document.createElement("button");
+  join.className = "btn sm primary";
+  join.type = "button";
+  join.textContent = "Join \u25BE";
+  join.popoverTargetElement = menu;
+  menu.addEventListener("toggle", function (event) {
+    if (event.newState !== "open") {
+      return;
+    }
+    const at = join.getBoundingClientRect();
+    const size = menu.getBoundingClientRect();
+    const below = at.bottom + 6 + size.height <= window.innerHeight;
+    menu.style.left = Math.max(8, Math.min(at.left, document.documentElement.clientWidth - size.width - 12)) + "px";
+    menu.style.top = Math.max(8, below ? at.bottom + 6 : at.top - 6 - size.height) + "px";
+  });
+  return [join, menu];
+}
+
 function actions(room) {
   const line = document.createElement("div");
   line.className = "acts-row";
   if (isFull(room)) {
-    const none = document.createElement("button");
-    none.className = "btn sm";
-    none.type = "button";
-    none.disabled = true;
-    none.textContent = "No free seat";
-    line.append(none);
+    line.append(deadButton("No free seat"));
     return line;
   }
-  const beacon = location.host === DEFAULT_BEACON ? "" : "&b=" + encodeURIComponent(location.host);
-  if (room.mode === "STREAM") {
-    line.append(button("Join with piccoletto", PICCOLETTO_WEB + "#join=" + room.room + "." + room.token + beacon, true));
-    return line;
-  }
-  // piccolo reads the beacon as it is (letters, digits, '-', '.', ':').
-  const plain = location.host === DEFAULT_BEACON ? "" : "&b=" + location.host;
-  const folder = playFolder(room);
-  const browser = folder !== "";
-  if (browser) {
-    line.append(button("Play in the browser",
-                       PICCOLO_WEB + folder + "/#join=" + room.room + "." + room.token +
-                         (room.mode === "ROLLBACK" ? "&m=rollback" : "") + plain, true));
-  }
-  if (!/iPhone|iPad|iPod/i.test(navigator.userAgent)) {   // no piccolo for iOS
-    line.append(button("Open in piccolo", "piccolo://join/" + room.room + "#" + room.token + plain, !browser));
-  } else if (!browser) {
-    const none = document.createElement("button");
-    none.className = "btn sm";
-    none.type = "button";
-    none.disabled = true;
-    none.textContent = "Not available on iOS";
-    line.append(none);
+  const ways = waysIn(room);
+  if (ways.length === 0) {
+    line.append(deadButton("Not available on this device"));
+  } else if (ways.length > 1 && "popover" in HTMLElement.prototype) {
+    line.append(...joinMenu(ways));
+  } else {
+    // One way in, or a browser from before popovers.
+    for (const way of ways) {
+      line.append(button(way.text, way.href, way === ways[0]));
+    }
   }
   return line;
+}
+
+// An open menu would stay where it was while the page moves under it.
+if ("popover" in HTMLElement.prototype) {
+  window.addEventListener("scroll", function () {
+    const open = document.querySelector(".ways:popover-open");
+    if (open !== null) {
+      open.hidePopover();
+    }
+  }, { capture: true, passive: true });
 }
 
 function showPing(room) {
